@@ -71,11 +71,13 @@ test('safeFileName strips control characters and path separators', () => {
 });
 
 test('uniquePath never overwrites an existing file', async () => {
-  const dir = await import('node:fs/promises').then((fs) =>
-    fs.mkdtemp('/tmp/gds-test-'),
-  );
+  const { mkdtemp, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+
+  const dir = await mkdtemp(join(tmpdir(), 'gds-test-'));
   const first = await uniquePath(dir, 'doc.docx');
-  await (await import('node:fs/promises')).writeFile(first, 'x');
+  await writeFile(first, 'x');
   const second = await uniquePath(dir, 'doc.docx');
   assert.notEqual(first, second);
   assert.match(second, /doc \(2\)\.docx$/);
