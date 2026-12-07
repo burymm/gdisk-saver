@@ -1,5 +1,7 @@
 # gdisk-saver
 
+[![CI](https://github.com/burymm/gdisk-saver/actions/workflows/ci.yml/badge.svg)](https://github.com/burymm/gdisk-saver/actions/workflows/ci.yml)
+
 Save Google Docs, Sheets, Slides and ordinary Google Drive files to disk.
 
 ## Using it on your own (no assistant needed)
@@ -165,6 +167,19 @@ choose the paper format with `--paper A4` (default) or `--paper Letter`.
 - Google Chrome (used through Playwright's `chrome` channel). If Chrome is not
   installed, fall back to the bundled Chromium: `npm run install-browser` and
   start the tool with `--channel chromium`.
+
+## Tests and CI
+
+```bash
+npm test          # 19 checks: helpers, download, page detection, zip
+```
+
+The tests run on macOS, Ubuntu and Windows (GitHub Actions, badge above). If a
+run did not start on its own after a push, trigger it by hand:
+
+```bash
+gh workflow run ci.yml
+```
 
 ## Install
 

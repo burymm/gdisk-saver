@@ -1,5 +1,7 @@
 # gdisk-saver
 
+[![CI](https://github.com/burymm/gdisk-saver/actions/workflows/ci.yml/badge.svg)](https://github.com/burymm/gdisk-saver/actions/workflows/ci.yml)
+
 Скачивание Google Docs, Google Sheets, Google Slides и обычных файлов Google Drive на диск.
 
 ## Как пользоваться самому (без всяких помощников)
@@ -164,6 +166,19 @@ downloads/
 - Google Chrome (используется через канал `chrome` в Playwright). Если Chrome не
   установлен, можно перейти на встроенный Chromium: `npm run install-browser` и
   запуск с ключом `--channel chromium`.
+
+## Тесты и CI
+
+```bash
+npm test          # 19 проверок: хелперы, загрузка, детектор страниц, zip
+```
+
+Тесты идут на macOS, Ubuntu и Windows (GitHub Actions, бейдж выше). Если
+прогон не стартовал сам после пуша, запусти вручную:
+
+```bash
+gh workflow run ci.yml
+```
 
 ## Установка
 

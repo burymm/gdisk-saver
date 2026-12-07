@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The push trigger does not fire on every account, the workflow can always be
+  # started by hand: gh workflow run ci.yml
   workflow_dispatch:
 
 jobs:
