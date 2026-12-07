@@ -11,21 +11,52 @@ import { existsSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { log } from './util.mjs';
 
-const CHROME_APP = '/Applications/Google Chrome.app';
-const CHROME_BINARY = `${CHROME_APP}/Contents/MacOS/Google Chrome`;
 const LOGIN_URL = 'https://accounts.google.com/ServiceLogin';
 
 export const DEFAULT_CDP_PORT = 9222;
 
+/** Well known locations of the Chrome binary on every supported platform. */
+function chromePaths() {
+  if (process.platform === 'darwin') {
+    return [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    ];
+  }
+
+  if (process.platform === 'win32') {
+    const local = process.env.LOCALAPPDATA
+      ? `${process.env.LOCALAPPDATA}\\Google\\Chrome\\Application\\chrome.exe`
+      : null;
+    return [
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      local,
+    ].filter(Boolean);
+  }
+
+  return [
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/snap/bin/chromium',
+  ];
+}
+
+/** The path of the Chrome binary, or null when Chrome is not installed. */
+export function chromeBinary() {
+  return chromePaths().find((path) => existsSync(path)) || null;
+}
+
 /** Picks the browser channel: installed Google Chrome first, bundled Chromium second. */
 export function resolveChannel() {
-  if (existsSync(CHROME_APP)) return 'chrome';
-  return 'chromium';
+  return chromeBinary() ? 'chrome' : 'chromium';
 }
 
 /** True when the Google Chrome binary is available on this machine. */
 export function hasChromeBinary() {
-  return existsSync(CHROME_BINARY);
+  return chromeBinary() !== null;
 }
 
 /** True when a DevTools endpoint already answers on the given port. */
@@ -79,9 +110,10 @@ export async function openBrowser({
   }
 
   // 3) Start our own Chrome with a debugging port and attach to it.
-  if (channel === 'chrome' && hasChromeBinary()) {
+  const binary = chromeBinary();
+  if (channel === 'chrome' && binary) {
     const child = spawn(
-      CHROME_BINARY,
+      binary,
       [
         `--remote-debugging-port=${port}`,
         `--user-data-dir=${profileDir}`,

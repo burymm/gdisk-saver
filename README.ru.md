@@ -29,7 +29,25 @@ cd /Users/mikalaibury/work/gdisk-saver && npm link
 После этого в любом месте работает `gdisk-saver <url>` (то же, что `./gdisk`).
 Отменить: `npm unlink -g gdisk-saver`.
 
-### Настройки по умолчанию
+#### Windows
+
+Код кроссплатформенный (чистый Node.js), но есть нюансы:
+
+- обёртка `gdisk` — это bash-скрипт, в Windows используй `gdisk.cmd` (cmd) или
+  `gdisk.ps1` (PowerShell), либо просто `node bin\gdisk-saver.mjs`;
+- Google Chrome ищется в стандартных местах
+  (`C:\Program Files\Google\Chrome\Application\chrome.exe`,
+  `C:\Program Files (x86)\...`, `%LOCALAPPDATA%\...`). Если Chrome не
+  установлен — выполни `npm run install-browser` и запускай с
+  `--channel chromium`;
+- в `config.json` пути можно задавать виндовыми
+  (`"out": "C:\\Users\\me\\Downloads\\gdocs"`), относительные считаются от
+  каталога скрипта;
+- тесты идут на macOS, Ubuntu и Windows (GitHub Actions).
+
+Команды, структура папок, архивы и форматы — одинаковые на всех ОС.
+
+## Настройки по умолчанию
 
 Файл `config.json` рядом со скриптом:
 

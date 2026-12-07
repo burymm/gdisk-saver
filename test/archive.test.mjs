@@ -24,6 +24,18 @@ assert z.testzip() is None, 'corrupt entry'
 print(json.dumps({name: z.read(name).decode('utf8') for name in z.namelist()}))
 `;
 
+/** Windows ships "python", the unix systems "python3". */
+async function runPython(args) {
+  for (const command of ['python3', 'python']) {
+    try {
+      return await run(command, args);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  throw new Error('python is not installed');
+}
+
 test('writes an archive that python zipfile can read', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'gds-zip-'));
   const archive = join(dir, 'test.zip');
@@ -37,7 +49,7 @@ test('writes an archive that python zipfile can read', async () => {
   const result = await writeZip(archive, entries);
   assert.equal(result.entries, 3);
 
-  const { stdout } = await run('python3', ['-c', PYTHON_CHECK, archive]);
+  const { stdout } = await runPython(['-c', PYTHON_CHECK, archive]);
   const read = JSON.parse(stdout);
 
   assert.deepEqual(read['Test.docx'], 'hello docx');
@@ -45,7 +57,7 @@ test('writes an archive that python zipfile can read', async () => {
   assert.deepEqual(read['путь/с пробелами/файл.txt'], 'юникод');
 });
 
-test('the macOS Archive Utility can extract the archive', async () => {
+test('the macOS Archive Utility can extract the archive', { skip: process.platform !== 'darwin' }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'gds-zip-'));
   const archive = join(dir, 'test.zip');
 
