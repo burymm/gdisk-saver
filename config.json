@@ -1,0 +1,16 @@
+/**
+ * Configuration file of the tool.
+ *
+ * Every value can be overridden on the command line.
+ * Relative paths are resolved against the directory of the tool.
+ */
+{
+  "out": "downloads",
+  "paper": "A4",
+  "recursive": true,
+  "archive": true,
+  "archiveDir": ".",
+  "profile": ".browser-profile",
+  "channel": null,
+  "viewport": { "width": 1440, "height": 900 }
+}

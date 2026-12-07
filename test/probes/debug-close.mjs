@@ -1,0 +1,12 @@
+import { chromium } from 'playwright-core';
+const browser = await chromium.connectOverCDP('http://localhost:9222');
+const context = browser.contexts()[0];
+const page = await context.newPage();
+await page.goto('https://docs.google.com/document/d/DOC_ID/edit', { waitUntil: 'domcontentloaded' });
+await page.waitForTimeout(3000);
+console.log('tabs before close:', (await (await fetch('http://localhost:9222/json/list')).json()).length);
+await browser.close();
+await new Promise((r) => setTimeout(r, 1500));
+const list = await (await fetch('http://localhost:9222/json/list')).json();
+console.log('tabs after close :', list.length);
+console.log(list.map((t) => t.url.slice(0, 60)).join('\n'));

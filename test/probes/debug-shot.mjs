@@ -1,0 +1,11 @@
+import { chromium } from 'playwright-core';
+const id = process.argv[2] || 'DOC_ID';
+const browser = await chromium.connectOverCDP('http://localhost:9222');
+const context = browser.contexts()[0];
+const page = context.pages()[0] || (await context.newPage());
+await page.setViewportSize({ width: 1440, height: 900 });
+await page.goto(`https://docs.google.com/document/d/${id}/edit`, { waitUntil: 'domcontentloaded' });
+await page.waitForTimeout(8000);
+await page.screenshot({ path: '/tmp/gds-doc.png' });
+console.log('saved /tmp/gds-doc.png');
+await browser.close();

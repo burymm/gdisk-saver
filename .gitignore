@@ -1,0 +1,22 @@
+# dependencies
+node_modules/
+
+# the browser profile holds the Google session cookies - never commit it
+.browser-profile/
+
+# downloaded documents and archives
+downloads/
+*.zip
+
+# cookie exports of the browser contain a live session
+cookies.txt
+*.cookies.txt
+*.netrc
+
+# local settings
+.env
+.env.*
+
+# logs and macOS noise
+*.log
+.DS_Store

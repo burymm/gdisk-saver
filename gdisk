@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Convenience wrapper: runs the tool without remembering the path.
+#
+#   ./gdisk                      interactive mode
+#   ./gdisk <url>                one document
+#   ./gdisk --file queue.txt     everything from the queue
+#
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec node "$DIR/bin/gdisk-saver.mjs" "$@"

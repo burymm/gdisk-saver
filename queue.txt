@@ -1,0 +1,14 @@
+# Queue of the tool: one link per line.
+#
+# Lines starting with # are comments. A link to a folder is expanded into all
+# of its documents (add --recursive to descend into sub folders).
+#
+# Run:
+#   ./gdisk --file queue.txt
+#
+# Examples:
+#   https://docs.google.com/document/d/<id>/edit
+#   https://drive.google.com/drive/folders/<id>
+#   https://docs.google.com/spreadsheets/d/<id>/edit
+
+# https://drive.google.com/drive/folders/FOLDER_ID

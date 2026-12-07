@@ -1,0 +1,13 @@
+import { chromium } from 'playwright-core';
+const id = process.argv[2] || 'DOC_ID';
+const browser = await chromium.connectOverCDP('http://localhost:9222');
+const context = browser.contexts()[0];
+const res = await context.request.get(`https://drive.google.com/uc?export=download&id=${id}`, { failOnStatusCode: false, maxRedirects: 10 });
+console.log('status      :', res.status());
+console.log('content-type:', res.headers()['content-type']);
+console.log('disposition :', res.headers()['content-disposition']);
+console.log('final url   :', res.url());
+const body = await res.body();
+console.log('size        :', body.length);
+console.log('magic       :', body.subarray(0, 4).toString('hex'), JSON.stringify(body.subarray(0, 120).toString('utf8').slice(0, 200)));
+process.exit(0);
