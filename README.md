@@ -142,6 +142,52 @@ Downloads keep the native storage format of the document:
 | Drive file (pdf, images, archives, ...) | original file |
 | Document without download permission (view only) | `.pdf` with page images |
 
+## Big folders: log, resume, parallelism
+
+Walking a folder and downloading run **together**: a file is downloaded as soon
+as it is found, so a failure at the end of the tree does not cancel what was
+already downloaded. An error in one folder does not stop the walk: the folder
+lands in the list of "could not be read" and the download continues.
+
+| Option | What it does |
+|--------|--------------|
+| `--concurrency <n>` | how many documents are downloaded at a time (default 1, maximum 8) |
+| `--log <file>` | the log file, by default `logs/gdisk-<date>-<time>.log` |
+| `--no-log` | do not write a log file |
+| `--state <file>` | the state file, by default `state.json` |
+| `--no-resume` | ignore the state and download everything again |
+| `--intercept` | save files that cannot be downloaded but can be opened in the preview |
+| `--archive` | build the archive `gdisk-<date>-<time>.zip` (only when everything worked) |
+| `--cleanup` | delete the downloaded files after the archive was written |
+
+### Resume
+
+`state.json` keeps the path, the size and the date of every document. The next
+run skips a document when the file exists and its size matches; a file that was
+cut short (the size does not match) is downloaded again. An interrupted **large**
+file continues where it stopped (HTTP range).
+
+```bash
+gdisk-saver --folder "<url>"      # first pass
+gdisk-saver --folder "<url>"      # second pass: finishes the rest
+```
+
+### Log
+
+Every run writes `logs/gdisk-<date>-<time>.log` with timestamps: every folder,
+every file, every error. At the end there is a summary: how many were saved,
+skipped, failed and which folders could not be read.
+
+### Files that are not docx
+
+| Type | How it is fetched | When the download is forbidden |
+|------|-------------------|-------------------------------|
+| Google Doc / Sheet / Slides | export (docx / xlsx / pptx) | capture of the pages → PDF ✔ |
+| Video, archives, `.rb`, uploaded files | streamed to the disk (`uc?export=download`), resumable with a range request | `--intercept`: the file is opened in the preview and the answer of the browser is written to the disk ✔ |
+
+The streaming download does not hold the file in memory, so the size of a file is
+not limited by the memory of the process.
+
 ## Documents that cannot be exported
 
 When the owner of a document disabled the download for viewers, Google answers

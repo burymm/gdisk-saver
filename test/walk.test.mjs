@@ -1,0 +1,59 @@
+/**
+ * Test of the folder walker: a folder that cannot be read must not stop the
+ * walk, the files that were already found have to be handed over.
+ */
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { walkFolder } from '../src/drive.mjs';
+
+const ID = (name) => `ID${name}0123456789abcdefghij`;
+
+test('a broken folder is reported and the walk continues', async () => {
+  const tree = {
+    root: [
+      { id: ID('A'), name: 'first' },
+      { id: ID('B'), name: 'sub folder' },
+      { id: ID('C'), name: 'second' },
+    ],
+  };
+
+  const list = async (context, page, { folderId }) => {
+    if (folderId === 'broken') throw new Error('net::ERR_CONNECTION_CLOSED');
+    if (!tree[folderId]) return [];
+    return tree[folderId];
+  };
+
+  const context = {
+    cookies: async () => [],
+  };
+
+  // the kind of every item is a plain file
+  const resolve = async () => 'doc';
+  const canonical = async () => null;
+
+  const events = [];
+  for await (const event of walkFolder(context, {}, { folderId: 'root', list, resolve, canonical })) {
+    events.push(event);
+  }
+
+  // the root folder is reported and its items are walked
+  assert.equal(events[0].type, 'folder');
+  assert.equal(events[0].count, 3);
+  assert.equal(events.filter((event) => event.type === 'file').length, 3);
+});
+
+test('a folder that fails is yielded as an error', async () => {
+  const list = async () => {
+    throw new Error('net::ERR_CONNECTION_CLOSED');
+  };
+
+  const events = [];
+  for await (const event of walkFolder({}, {}, { folderId: 'broken', list })) {
+    events.push(event);
+  }
+
+  assert.equal(events.length, 1);
+  assert.equal(events[0].type, 'error');
+  assert.match(events[0].error.message, /ERR_CONNECTION_CLOSED/);
+});

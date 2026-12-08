@@ -10,18 +10,22 @@
  */
 
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { readFile, rm, stat } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { archiveName, writeZip } from '../src/archive.mjs';
 import { ensureAuthenticated, openBrowser, resolveChannel } from '../src/browser.mjs';
 import { captureAsPdf } from '../src/capture-pdf.mjs';
 import { applyCookies, parseCookies } from '../src/cookies.mjs';
-import { listFolder } from '../src/drive.mjs';
-import { assertFormatSupported, fetchDocument, resolveCanonicalUrl, resolveKind } from '../src/download.mjs';
+import { binaryUrl, streamToFile } from '../src/binary.mjs';
+import { walkFolder } from '../src/drive.mjs';
+import { assertFormatSupported, fetchDocument, resolveKind } from '../src/download.mjs';
+import { interceptFile } from '../src/intercept.mjs';
 import { KIND, NATIVE_FORMAT, kindLabel, parseLink } from '../src/links.mjs';
+import { createLogger, log, logFileName } from '../src/logger.mjs';
 import { appendManifest, saveDownload } from '../src/save.mjs';
-import { c, createPrompter, ensureDir, humanSize, log } from '../src/util.mjs';
+import { isDownloaded, loadState, remember, saveState } from '../src/state.mjs';
+import { c, createPrompter, ensureDir, humanSize, safeFileName } from '../src/util.mjs';
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -36,9 +40,6 @@ ${c.bold('Options')}
       --folder <url>      download every item of a Drive folder, repeatable
       --recursive         descend into sub folders (default)
       --no-recursive      stay in the given folder
-      --archive           pack the run into a dated zip (default)
-      --no-archive        do not create the zip
-      --archive-dir <dir> where the zip is written (default: the tool directory)
   -o, --out <dir>         output directory (default: <tool dir>/downloads)
       --format <fmt>      force the export format (docx, pdf, xlsx, csv, ...)
       --profile <dir>     browser profile directory (default: ./.browser-profile)
@@ -47,6 +48,12 @@ ${c.bold('Options')}
       --cookies <file>    use cookies exported from a normal browser
       --cookie-header <s> raw "Cookie: a=1; b=2" header of a google request
       --port <n>          debugging port of the Chrome started by the tool
+      --concurrency <n>   how many documents are downloaded at a time (default: 1)
+      --intercept         save files that cannot be downloaded from the preview
+      --log <file>        write the log into this file (default: logs/gdisk-<date>.log)
+      --no-log            do not write a log file
+      --state <file>      file with the state of the downloads (default: state.json)
+      --no-resume         ignore the state, download everything again
       --headless          run the browser without a window
       --no-login          never open the login page, fail if not signed in
       --login-only        sign in, then exit
@@ -54,6 +61,10 @@ ${c.bold('Options')}
       --capture           capture the rendered document as a PDF (skip the export)
       --no-capture        never fall back to the capture, fail on a blocked export
       --paper <name>      paper format of the captured PDF: A4 | Letter
+      --archive           pack the run into a dated zip (only when everything worked)
+      --no-archive        do not create the zip
+      --archive-dir <dir> where the zip is written (default: the tool directory)
+      --cleanup           delete the downloaded files after the archive was written
       --no-color          disable ANSI colors
   -h, --help              show this help
 
@@ -62,6 +73,7 @@ ${c.bold('Examples')}
   gdisk-saver https://docs.google.com/document/d/<id>/edit
   gdisk-saver --file queue.txt --out ~/Documents
   gdisk-saver --folder https://drive.google.com/drive/folders/<id> --recursive
+  gdisk-saver --folder <url> --concurrency 3 --intercept --archive
 `;
 
 /** Reads config.json of the tool, every value is optional. */
@@ -95,6 +107,12 @@ function parseArgs(argv, config) {
     cdp: null,
     cookiesFile: null,
     cookieHeader: null,
+    concurrency: Number(config.concurrency || 1),
+    intercept: Boolean(config.intercept),
+    logFile: config.logFile === null ? null : fromRoot(config.logFile, null),
+    noLog: false,
+    stateFile: fromRoot(config.state, join(PROJECT_ROOT, 'state.json')),
+    resume: config.resume !== false,
     headless: false,
     noLogin: false,
     loginOnly: false,
@@ -103,8 +121,9 @@ function parseArgs(argv, config) {
     noCapture: false,
     paper: config.paper || 'A4',
     viewport: config.viewport || { width: 1440, height: 900 },
-    archive: config.archive !== false,
+    archive: Boolean(config.archive),
     archiveDir: fromRoot(config.archiveDir, PROJECT_ROOT),
+    cleanup: Boolean(config.cleanup),
     help: false,
   };
 
@@ -135,15 +154,6 @@ function parseArgs(argv, config) {
       case '--no-recursive':
         options.recursive = false;
         break;
-      case '--archive':
-        options.archive = true;
-        break;
-      case '--no-archive':
-        options.archive = false;
-        break;
-      case '--archive-dir':
-        options.archiveDir = next();
-        break;
       case '-o':
       case '--out':
         options.out = next();
@@ -163,11 +173,23 @@ function parseArgs(argv, config) {
       case '--port':
         options.port = Number(next());
         break;
-      case '--cookies':
-        options.cookiesFile = next();
+      case '--concurrency':
+        options.concurrency = Math.max(1, Number(next()));
         break;
-      case '--cookie-header':
-        options.cookieHeader = next();
+      case '--intercept':
+        options.intercept = true;
+        break;
+      case '--log':
+        options.logFile = next();
+        break;
+      case '--no-log':
+        options.noLog = true;
+        break;
+      case '--state':
+        options.stateFile = next();
+        break;
+      case '--no-resume':
+        options.resume = false;
         break;
       case '--headless':
         options.headless = true;
@@ -190,6 +212,18 @@ function parseArgs(argv, config) {
       case '--paper':
         options.paper = next();
         break;
+      case '--archive':
+        options.archive = true;
+        break;
+      case '--no-archive':
+        options.archive = false;
+        break;
+      case '--archive-dir':
+        options.archiveDir = next();
+        break;
+      case '--cleanup':
+        options.cleanup = true;
+        break;
       case '--no-color':
         process.env.NO_COLOR = '1';
         break;
@@ -210,90 +244,242 @@ async function readLinkFile(path) {
     .filter((line) => line && !line.startsWith('#'));
 }
 
-/**
- * Turns a Drive folder into a flat list of targets.
- * With `recursive` enabled, sub folders are expanded as well.
- * Every target remembers the path of folders it came from.
- */
-async function collectFolderTargets(context, page, folderId, recursive, seen = new Set(), path = []) {
-  const targets = [];
-  const items = await listFolder(context, page, { folderId });
-  log.ok(`${items.length} item(s) found in the folder${path.length ? ` ${path.join(' / ')}` : ''}.`);
-
-  for (const item of items) {
-    // eslint-disable-next-line no-await-in-loop
-    const kind = await resolveKind(context, item.id);
-
-    if (kind === KIND.FOLDER) {
-      if (!recursive || seen.has(item.id)) {
-        log.warn(`Skipping sub folder: ${item.name}`);
-        continue;
-      }
-      seen.add(item.id);
-      // The canonical URL keeps the resourcekey of shared folders.
-      // eslint-disable-next-line no-await-in-loop
-      const canonical = await resolveCanonicalUrl(context, item.id);
-      log.step(`Descending into ${item.name} ...`);
-      // eslint-disable-next-line no-await-in-loop
-      const nested = await collectFolderTargets(
-        context,
-        page,
-        canonical || item.id,
-        recursive,
-        seen,
-        [...path, item.name],
-      );
-      targets.push(...nested);
-      continue;
-    }
-
-    targets.push({ id: item.id, kind, name: item.name, url: item.id, path });
+/** A queue that hands the found files over to the download workers. */
+class AsyncQueue {
+  constructor() {
+    this.items = [];
+    this.waiters = [];
+    this.closed = false;
   }
 
-  return targets;
+  push(item) {
+    const waiter = this.waiters.shift();
+    if (waiter) waiter(item);
+    else this.items.push(item);
+  }
+
+  close() {
+    this.closed = true;
+    while (this.waiters.length > 0) this.waiters.shift()(null);
+  }
+
+  async next() {
+    if (this.items.length > 0) return this.items.shift();
+    if (this.closed) return null;
+    return new Promise((resolveItem) => this.waiters.push(resolveItem));
+  }
 }
 
-/** Builds the list of targets to download. */
-async function collectTargets(options, context, page) {
-  const targets = [];
-  const seen = new Set();
-
-  const add = (target) => {
-    if (seen.has(target.id)) {
-      log.warn(`Skipping the duplicate ${target.id}`);
-      return;
-    }
-    seen.add(target.id);
-    targets.push(target);
+/**
+ * Downloads one file.
+ *
+ * @returns {Promise<{ok: boolean, path?: string, relative?: string, size?: number}>}
+ */
+async function downloadOne(context, page, item, options, state, statePath, summary) {
+  const label = kindLabel(item.kind);
+  const target = {
+    id: item.id,
+    kind: item.kind,
+    name: item.name,
+    path: item.path || [],
   };
 
-  const pushLink = async (link) => {
+  if (options.dryRun) {
+    log.info(`dry-run ${label} ${item.id} -> ${options.format || NATIVE_FORMAT[item.kind] || 'original'}`);
+    return { ok: false };
+  }
+
+  // Already on the disk?
+  if (options.resume && (await isDownloaded(state, item.id, options.out))) {
+    log.info(`skip ${label} ${target.name || item.id} (already downloaded)`);
+    summary.skipped += 1;
+    return { ok: true, skipped: true };
+  }
+
+  const format = item.kind === KIND.FILE ? null : options.format || NATIVE_FORMAT[item.kind];
+  if (options.format) assertFormatSupported(item.kind, options.format);
+
+  try {
+    let result;
+
+    if (item.kind === KIND.FILE) {
+      result = await downloadBinary(context, page, target, options, summary);
+    } else if (options.capture) {
+      log.step(`Capturing ${target.name || item.id} ...`);
+      result = await captureAsPdf(context, page, {
+        id: item.id,
+        kind: item.kind,
+        paper: options.paper,
+        viewport: options.viewport,
+      });
+      const saved = await saveDownload(result, options.out, target.path);
+      result = { ...result, ...saved };
+    } else {
+      try {
+        result = await fetchDocument(context, { kind: item.kind, id: item.id, format });
+      } catch (error) {
+        if (options.noCapture) throw error;
+        log.warn(`${error.message}`);
+        log.warn(`Capturing ${target.name || item.id} instead (the export is not allowed).`);
+        result = await captureAsPdf(context, page, {
+          id: item.id,
+          kind: item.kind,
+          paper: options.paper,
+          viewport: options.viewport,
+        });
+      }
+      const saved = await saveDownload(result, options.out, target.path);
+      result = { ...result, ...saved };
+    }
+
+    log.ok(`${label} ${c.bold(result.fileName || target.name)} ${c.dim(`(${humanSize(result.size)})`)}`);
+    await appendManifest(options.out, {
+      ts: new Date().toISOString(),
+      id: item.id,
+      kind: item.kind,
+      file: result.fileName || target.name,
+      path: result.path,
+      bytes: result.size,
+      source: item.url || item.id,
+    });
+
+    remember(state, item.id, {
+      path: result.relative,
+      size: result.size,
+      name: result.fileName || target.name,
+    });
+    await saveState(statePath, state);
+
+    summary.ok += 1;
+    summary.files.push(result);
+    return { ok: true, path: result.path, relative: result.relative, size: result.size };
+  } catch (error) {
+    summary.failed += 1;
+    summary.errors.push({ id: item.id, name: target.name, message: error.message });
+    log.error(`${label} ${target.name || item.id}: ${error.message}`);
+    return { ok: false };
+  }
+}
+
+/** Binary files: a direct download, optionally the preview interception. */
+async function downloadBinary(context, page, target, options, summary) {
+  const folder = target.path.map((part) => safeFileName(part, 'folder'));
+  const fileName = safeFileName(target.name || `${target.id}.bin`, `${target.id}.bin`);
+  const destination = join(options.out, ...folder, fileName);
+
+  const attempt = async (url) => {
+    const result = await streamToFile(context, { url, destination, resume: true });
+    return {
+      ...result,
+      path: destination,
+      relative: join(...folder, fileName),
+      fileName,
+      size: result.bytes,
+    };
+  };
+
+  try {
+    return await attempt(binaryUrl(target.id));
+  } catch (error) {
+    if (!options.intercept) throw error;
+    log.warn(`${error.message} - trying the preview interception.`);
+    const result = await interceptFile(context, page, {
+      id: target.id,
+      destination,
+    });
+    return {
+      ...result,
+      path: destination,
+      relative: join(...folder, fileName),
+      fileName,
+      size: result.bytes,
+    };
+  }
+}
+
+/** Walks the sources and hands the files over to the workers. */
+async function runSources(context, navigator, pages, sources, options, state, statePath, summary) {
+  const queue = new AsyncQueue();
+
+  const workers = pages.map(async (page) => {
+    for (;;) {
+      const item = await queue.next();
+      if (!item) break;
+      // eslint-disable-next-line no-await-in-loop
+      await downloadOne(context, page, item, options, state, statePath, summary);
+    }
+  });
+
+  const producer = (async () => {
+    for (const source of sources) {
+      if (source.kind === 'folder') {
+        // eslint-disable-next-line no-await-in-loop
+        for await (const event of walkFolder(context, navigator, {
+          folderId: source.folderId,
+          recursive: options.recursive,
+        })) {
+          if (event.type === 'file') {
+            queue.push({
+              id: event.id,
+              kind: event.kind,
+              name: event.name,
+              path: event.path,
+              url: event.id,
+            });
+          } else if (event.type === 'folder') {
+            log.info(
+              `folder ${event.path.length ? event.path.join(' / ') : '/'} (${event.count} item(s))`,
+            );
+          } else if (event.type === 'error') {
+            summary.failedFolders.push({
+              path: event.path,
+              folderId: event.folderId,
+              message: event.error?.message || String(event.error),
+            });
+            log.error(
+              `folder ${event.path.length ? event.path.join(' / ') : '/'} failed: ${
+                event.error?.message || event.error
+              }`,
+            );
+          } else if (event.type === 'skipped') {
+            log.warn(`skipped ${event.path.join(' / ')} (${event.reason})`);
+          }
+        }
+      } else {
+        queue.push(source);
+      }
+    }
+    queue.close();
+  })();
+
+  await Promise.all([...workers, producer]);
+}
+
+/** Collects the sources of a run: links, link files and folders. */
+async function collectSources(options, context) {
+  const sources = [];
+  const seen = new Set();
+
+  const addLink = async (link) => {
     const parsed = parseLink(link);
     if (!parsed.id) {
-      log.err(`Not a Google link: ${link}`);
+      log.error(`Not a Google link: ${link}`);
       return;
     }
-
     if (parsed.kind === KIND.FOLDER) {
-      log.step(`Reading folder ${parsed.id} ...`);
-      const folderTargets = await collectFolderTargets(
-        context,
-        page,
-        parsed.id,
-        options.recursive,
-      );
-      folderTargets.forEach(add);
+      if (seen.has(parsed.id)) return;
+      seen.add(parsed.id);
+      sources.push({ kind: 'folder', folderId: parsed.id });
       return;
     }
-
     let kind = parsed.kind;
     if (kind === KIND.UNKNOWN) kind = await resolveKind(context, parsed.id);
-    add({ id: parsed.id, kind, url: link });
+    sources.push({ kind: 'file', id: parsed.id, kind, name: null, path: [], url: link });
   };
 
   for (const link of options.links) {
     // eslint-disable-next-line no-await-in-loop
-    await pushLink(link);
+    await addLink(link);
   }
 
   for (const file of options.files) {
@@ -301,89 +487,22 @@ async function collectTargets(options, context, page) {
     log.info(`Read ${links.length} link(s) from ${file}`);
     for (const link of links) {
       // eslint-disable-next-line no-await-in-loop
-      await pushLink(link);
+      await addLink(link);
     }
   }
 
   for (const folder of options.folders) {
     const parsed = parseLink(folder);
     if (parsed.kind !== KIND.FOLDER) {
-      log.err(`Not a folder link: ${folder}`);
+      log.error(`Not a folder link: ${folder}`);
       continue;
     }
-    log.step(`Reading folder ${parsed.id} ...`);
-    const folderTargets = await collectFolderTargets(
-      context,
-      page,
-      parsed.id,
-      options.recursive,
-    );
-    folderTargets.forEach(add);
+    if (seen.has(parsed.id)) continue;
+    seen.add(parsed.id);
+    sources.push({ kind: 'folder', folderId: parsed.id });
   }
 
-  return targets;
-}
-
-async function downloadTarget(context, page, target, options) {
-  const label = kindLabel(target.kind);
-  const format = target.kind === KIND.FILE ? null : options.format || NATIVE_FORMAT[target.kind];
-
-  if (options.format) assertFormatSupported(target.kind, options.format);
-
-  if (options.dryRun) {
-    log.info(`   ${c.dim('dry-run')} ${label} ${target.id} -> ${format || 'original file'}`);
-    return { ok: false, dryRun: true };
-  }
-
-  let result;
-  if (options.capture) {
-    log.step(`Capturing the rendered document (${target.id}) ...`);
-    result = await captureAsPdf(context, page, {
-      id: target.id,
-      kind: target.kind,
-      paper: options.paper,
-      viewport: options.viewport,
-    });
-    log.info(`   ${result.pageCount} page(s) captured`);
-  } else {
-    try {
-      result = await fetchDocument(context, { kind: target.kind, id: target.id, format });
-    } catch (error) {
-      if (target.kind === KIND.FILE || options.noCapture) throw error;
-      log.warn(`${error.message}`);
-      log.warn('Capturing the rendered document instead (the export is not allowed).');
-      result = await captureAsPdf(context, page, {
-        id: target.id,
-        kind: target.kind,
-        paper: options.paper,
-        viewport: options.viewport,
-      });
-      log.info(`   ${result.pageCount} page(s) captured`);
-    }
-  }
-
-  const saved = await saveDownload(result, options.out, target.path);
-
-  log.ok(
-    `${label} ${c.bold(saved.fileName)} ${c.dim(`(${humanSize(saved.size)})`)} -> ${c.dim(saved.path)}`,
-  );
-  await appendManifest(options.out, {
-    ts: new Date().toISOString(),
-    id: target.id,
-    kind: target.kind,
-    file: saved.fileName,
-    path: saved.path,
-    bytes: saved.size,
-    source: target.url,
-  });
-
-  return {
-    ok: true,
-    path: saved.path,
-    fileName: saved.fileName,
-    size: saved.size,
-    relative: saved.relative,
-  };
+  return sources;
 }
 
 async function main() {
@@ -395,6 +514,13 @@ async function main() {
     return;
   }
 
+  const logPath = options.noLog
+    ? null
+    : options.logFile || join(PROJECT_ROOT, 'logs', logFileName());
+  const logger = createLogger({ file: logPath });
+  log.setSink(logger);
+  if (logPath) log.info(`log file: ${logPath}`);
+
   const channel = options.channel || resolveChannel();
 
   await ensureDir(options.out);
@@ -405,6 +531,7 @@ async function main() {
       ? `Attaching to the running Chrome at ${options.cdp}`
       : `Starting ${channel} (profile: ${options.profile})`,
   );
+
   const { context, page, browser, mode } = await openBrowser({
     profileDir: options.profile,
     headless: options.headless,
@@ -413,7 +540,16 @@ async function main() {
     port: options.port,
   });
 
-  const summary = { ok: 0, failed: 0, files: [] };
+  const state = await loadState(options.stateFile);
+  const summary = {
+    ok: 0,
+    failed: 0,
+    skipped: 0,
+    files: [],
+    errors: [],
+    failedFolders: [],
+  };
+
   try {
     if (options.cookiesFile || options.cookieHeader) {
       const content = options.cookieHeader
@@ -441,23 +577,19 @@ async function main() {
     const hasStaticTargets =
       options.links.length > 0 || options.files.length > 0 || options.folders.length > 0;
 
-    if (hasStaticTargets) {
-      const targets = await collectTargets(options, context, page);
-      for (const target of targets) {
-        try {
-          // eslint-disable-next-line no-await-in-loop
-          const result = await downloadTarget(context, page, target, options);
-          if (result.ok) {
-            summary.ok += 1;
-            summary.files.push(result);
-          }
-        } catch (error) {
-          summary.failed += 1;
-          log.err(`${kindLabel(target.kind)} ${target.id}: ${error.message}`);
-        }
-      }
+    if (!hasStaticTargets) {
+      await interactiveLoop(context, page, options, summary, state);
     } else {
-      await interactiveLoop(context, page, options, summary);
+      const sources = await collectSources(options, context);
+      const workerCount = Math.max(1, Math.min(options.concurrency, 8));
+      // A separate page walks the folders, the workers download the files.
+      const navigator = await context.newPage();
+      const pages = [page];
+      for (let i = 1; i < workerCount; i += 1) {
+        pages.push(await context.newPage());
+      }
+      log.info(`Downloading with ${workerCount} tab(s).`);
+      await runSources(context, navigator, pages, sources, options, state, options.stateFile, summary);
     }
   } finally {
     if (mode === 'cdp' && browser) {
@@ -468,25 +600,85 @@ async function main() {
     }
   }
 
+  report(summary, options, logPath);
+
+  if (options.archive && summary.failed === 0) {
+    const entries = await collectArchiveEntries(state, options, summary.files);
+    if (entries.length) {
+      await createArchive(entries, options);
+      if (options.cleanup) await cleanup(entries, options);
+    } else {
+      log.warn('There is nothing to archive.');
+    }
+  } else if (options.archive && summary.failed > 0) {
+    log.warn('The archive is skipped because some files failed.');
+  }
+
+  logger.close();
+}
+
+/**
+ * The archive holds everything that is on the disk: the state knows the files
+ * of the earlier runs as well, so a resumed run ends up with a complete dump.
+ */
+async function collectArchiveEntries(state, options, files) {
+  const entries = [];
+  const seen = new Set();
+
+  for (const entry of Object.values(state.files || {})) {
+    if (!entry.path) continue;
+    const path = join(options.out, entry.path);
+    try {
+      const data = await readFile(path);
+      entries.push({ name: entry.path, data, path });
+      seen.add(path);
+    } catch {
+      /* the file is gone, it is not part of the archive */
+    }
+  }
+
+  for (const file of files) {
+    if (!file.path || seen.has(file.path)) continue;
+    try {
+      const data = await readFile(file.path);
+      entries.push({ name: file.relative, data, path: file.path });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  return entries;
+}
+
+/** Prints the summary of the run. */
+function report(summary, options, logPath) {
   log.info('');
   log.info(
-    `${c.green('Done.')} saved: ${summary.ok}, failed: ${summary.failed}, directory: ${options.out}`,
+    `Done. saved: ${summary.ok}, skipped: ${summary.skipped}, failed: ${summary.failed}, directory: ${options.out}`,
   );
 
-  if (options.archive && summary.files.length) {
-    await createArchive(summary.files, options);
+  if (summary.failedFolders.length) {
+    log.info('');
+    log.info('Folders that could not be read (run again to continue):');
+    for (const folder of summary.failedFolders) {
+      log.info(`  ${folder.path.length ? folder.path.join(' / ') : '/'} - ${folder.message}`);
+    }
   }
+
+  if (summary.errors.length) {
+    log.info('');
+    log.info('Files that failed:');
+    for (const error of summary.errors) {
+      log.info(`  ${error.name || error.id} - ${error.message}`);
+    }
+  }
+
+  if (logPath) log.info(`log: ${logPath}`);
 }
 
 /** Packs the files of this run into a dated archive, like a database dump. */
-async function createArchive(files, options) {
+async function createArchive(entries, options) {
   try {
-    const entries = [];
-    for (const file of files) {
-      const data = await readFile(file.path);
-      entries.push({ name: file.relative, data });
-    }
-
     await ensureDir(options.archiveDir);
     let name = archiveName('gdisk');
     let destination = join(options.archiveDir, name);
@@ -506,7 +698,20 @@ async function createArchive(files, options) {
   }
 }
 
-async function interactiveLoop(context, page, options, summary) {
+/** Removes the downloaded files after the archive was written. */
+async function cleanup(entries, options) {
+  for (const entry of entries) {
+    if (!entry.path) continue;
+    try {
+      await rm(entry.path, { force: true });
+    } catch (error) {
+      log.warn(`Could not remove ${entry.path}: ${error.message}`);
+    }
+  }
+  log.info(`Removed ${entries.length} file(s), the archive holds the data.`);
+}
+
+async function interactiveLoop(context, page, options, summary, state) {
   log.info('');
   log.info('Paste a link to a Google Doc / Sheet / Slides / Drive file, or a folder link.');
   log.info('Type "q" to quit.');
@@ -521,43 +726,40 @@ async function interactiveLoop(context, page, options, summary) {
 
       const parsed = parseLink(answer);
       if (!parsed.id) {
-        log.err('Not a Google link.');
+        log.error('Not a Google link.');
         continue;
       }
 
       try {
         if (parsed.kind === KIND.FOLDER) {
-          const folderTargets = await collectFolderTargets(
+          const sources = [{ kind: 'folder', folderId: parsed.id }];
+          const navigator = await context.newPage();
+          await runSources(
             context,
-            page,
-            parsed.id,
-            options.recursive,
+            navigator,
+            [page],
+            sources,
+            options,
+            state,
+            options.stateFile,
+            summary,
           );
-          for (const target of folderTargets) {
-            // eslint-disable-next-line no-await-in-loop
-            const result = await downloadTarget(context, page, target, options);
-            if (result.ok) {
-              summary.ok += 1;
-              summary.files.push(result);
-            }
-          }
         } else {
           let kind = parsed.kind;
           if (kind === KIND.UNKNOWN) kind = await resolveKind(context, parsed.id);
-          const result = await downloadTarget(
+          await downloadOne(
             context,
             page,
-            { id: parsed.id, kind, url: answer },
+            { id: parsed.id, kind, name: null, path: [], url: answer },
             options,
+            state,
+            options.stateFile,
+            summary,
           );
-          if (result.ok) {
-            summary.ok += 1;
-            summary.files.push(result);
-          }
         }
       } catch (error) {
         summary.failed += 1;
-        log.err(error.message);
+        log.error(error.message);
       }
     }
   } finally {
@@ -566,6 +768,6 @@ async function interactiveLoop(context, page, options, summary) {
 }
 
 main().catch((error) => {
-  log.err(error.message);
+  log.error(error.message);
   process.exitCode = 1;
 });

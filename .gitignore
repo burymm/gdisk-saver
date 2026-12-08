@@ -8,6 +8,10 @@ node_modules/
 downloads/
 *.zip
 
+# the state of the downloads and the logs of the runs
+state.json
+logs/
+
 # cookie exports of the browser contain a live session
 cookies.txt
 *.cookies.txt

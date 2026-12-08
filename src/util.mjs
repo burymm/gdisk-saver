@@ -1,28 +1,10 @@
 /**
- * Small helpers shared across the CLI: logging, formatting, file system utils.
+ * Small helpers shared across the CLI: formatting and file system utils.
  */
 
 import { createInterface } from 'node:readline/promises';
 
-const useColor = () => process.stdout.isTTY && !process.env.NO_COLOR;
-const paint = (code) => (text) => (useColor() ? `\u001b[${code}m${text}\u001b[0m` : text);
-
-export const c = {
-  dim: paint('2'),
-  bold: paint('1'),
-  red: paint('31'),
-  green: paint('32'),
-  yellow: paint('33'),
-  blue: paint('36'),
-};
-
-export const log = {
-  info: (...args) => console.log(...args),
-  step: (msg) => console.log(`${c.blue('>>')} ${msg}`),
-  ok: (msg) => console.log(`${c.green('ok')}  ${msg}`),
-  warn: (msg) => console.log(`${c.yellow('!!')}  ${msg}`),
-  err: (msg) => console.log(`${c.red('xx')}  ${msg}`),
-};
+export { c, log } from './logger.mjs';
 
 export function humanSize(bytes) {
   if (!Number.isFinite(bytes)) return '?';

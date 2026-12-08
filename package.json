@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node bin/gdisk-saver.mjs",
     "queue": "node bin/gdisk-saver.mjs --file queue.txt",
-    "test": "node --test test/units.test.mjs test/pipeline.test.mjs test/detect.test.mjs test/archive.test.mjs",
+    "test": "node --test test/units.test.mjs test/pipeline.test.mjs test/detect.test.mjs test/archive.test.mjs test/state.test.mjs test/binary.test.mjs test/walk.test.mjs",
     "smoke": "node test/smoke.mjs",
     "install-browser": "node node_modules/playwright-core/cli.js install chromium"
   },
