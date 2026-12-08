@@ -3,7 +3,7 @@
  * fetches binary Drive files through the direct download endpoint.
  */
 
-import { KIND, NATIVE_FORMAT, SUPPORTED_FORMATS, binaryDownloadUrl, exportUrl, kindLabel, openUrl } from './links.mjs';
+import { KIND, NATIVE_FORMAT, SUPPORTED_FORMATS, binaryDownloadUrl, exportUrl, idFromUrl, kindLabel, openUrl } from './links.mjs';
 import { fileNameFromDisposition } from './util.mjs';
 
 const HTML_TYPES = ['text/html', 'application/xhtml+xml'];
@@ -48,6 +48,21 @@ export async function resolveCanonicalUrl(context, id) {
     failOnStatusCode: false,
   });
   return response.headers()['location'] || null;
+}
+
+/**
+ * The id of the file behind an id.
+ *
+ * For a shortcut in Drive the export endpoints answer 404: they want the id of
+ * the target, which the "open" endpoint redirects to.
+ */
+export async function resolveTargetId(context, id) {
+  try {
+    const location = await resolveCanonicalUrl(context, id);
+    return location ? idFromUrl(location) : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

@@ -71,6 +71,9 @@ export const log = {
   err(...args) {
     (this.current || createLogger()).error(args.join(' '));
   },
+  error(...args) {
+    (this.current || createLogger()).error(args.join(' '));
+  },
 };
 
 /** Builds the name of a log file: logs/gdisk-2026-12-08-1015.log */

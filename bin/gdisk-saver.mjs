@@ -19,7 +19,7 @@ import { captureAsPdf } from '../src/capture-pdf.mjs';
 import { applyCookies, parseCookies } from '../src/cookies.mjs';
 import { binaryUrl, streamToFile } from '../src/binary.mjs';
 import { walkFolder } from '../src/drive.mjs';
-import { assertFormatSupported, fetchDocument, resolveKind } from '../src/download.mjs';
+import { assertFormatSupported, fetchDocument, resolveKind, resolveTargetId } from '../src/download.mjs';
 import { interceptFile } from '../src/intercept.mjs';
 import { KIND, NATIVE_FORMAT, kindLabel, parseLink } from '../src/links.mjs';
 import { createLogger, log, logFileName } from '../src/logger.mjs';
@@ -315,18 +315,35 @@ async function downloadOne(context, page, item, options, state, statePath, summa
       const saved = await saveDownload(result, options.out, target.path);
       result = { ...result, ...saved };
     } else {
+      let exportId = item.id;
       try {
-        result = await fetchDocument(context, { kind: item.kind, id: item.id, format });
+        result = await fetchDocument(context, { kind: item.kind, id: exportId, format });
       } catch (error) {
-        if (options.noCapture) throw error;
-        log.warn(`${error.message}`);
-        log.warn(`Capturing ${target.name || item.id} instead (the export is not allowed).`);
-        result = await captureAsPdf(context, page, {
-          id: item.id,
-          kind: item.kind,
-          paper: options.paper,
-          viewport: options.viewport,
-        });
+        // A shortcut in Drive answers 404, the export wants the id of the target.
+        const targetId = await resolveTargetId(context, exportId);
+        if (targetId && targetId !== exportId) {
+          log.info(`${target.name || item.id} is a shortcut, using the target ${targetId}.`);
+          exportId = targetId;
+          try {
+            result = await fetchDocument(context, { kind: item.kind, id: exportId, format });
+          } catch {
+            result = null;
+          }
+        } else {
+          result = null;
+        }
+
+        if (!result) {
+          if (options.noCapture) throw error;
+          log.warn(`${error.message}`);
+          log.warn(`Capturing ${target.name || item.id} instead (the export is not allowed).`);
+          result = await captureAsPdf(context, page, {
+            id: exportId,
+            kind: item.kind,
+            paper: options.paper,
+            viewport: options.viewport,
+          });
+        }
       }
       const saved = await saveDownload(result, options.out, target.path);
       result = { ...result, ...saved };

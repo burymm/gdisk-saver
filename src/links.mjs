@@ -95,3 +95,16 @@ export function kindLabel(kind) {
       return 'unknown';
   }
 }
+
+/**
+ * The id of the document behind a url.
+ *
+ * A shortcut in Drive points to another file: the export endpoints do not
+ * accept the id of the shortcut, only the id of the target.
+ */
+export function idFromUrl(url) {
+  const match = /\/(?:document|spreadsheets|presentation|file)\/d\/([a-zA-Z0-9_-]+)/.exec(
+    String(url || ''),
+  );
+  return match ? match[1] : null;
+}

@@ -76,6 +76,16 @@ export async function captureDocument(context, page, { id, kind = 'doc', viewpor
   await page.evaluate(CLEANUP_SCRIPT);
   await page.waitForTimeout(1200);
 
+  const hasTiles = await page.evaluate(
+    () => document.querySelectorAll('canvas').length,
+  );
+  if (!hasTiles) {
+    throw new Error(
+      'The document did not open in the browser. It may be a shortcut to a file ' +
+        'that cannot be opened, or a file that is not a Google document.',
+    );
+  }
+
   const scrollerHandle = await page.evaluateHandle(FIND_SCROLLER_SCRIPT);
   const scroller = scrollerHandle.asElement();
   if (!scroller) throw new Error('Could not find the document scroller.');
