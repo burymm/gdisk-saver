@@ -38,21 +38,55 @@ async function collectItems(page) {
   });
 }
 
+/** Merges the items of two snapshots, keeping the first name of an id. */
+function mergeItems(previous, found) {
+  const merged = new Map(previous.map((item) => [item.id, item]));
+  for (const item of found) if (!merged.has(item.id)) merged.set(item.id, item);
+  return Array.from(merged.values());
+}
+
+/**
+ * Scrolls the list of the folder.
+ *
+ * The Drive UI scrolls an inner container, not the window, so the container
+ * that holds the items is looked up first.
+ */
+async function scrollList(page) {
+  return page.evaluate(() => {
+    const item = document.querySelector('[data-id]');
+    let element = item;
+    while (element) {
+      if (element.scrollHeight > element.clientHeight + 10 && element.clientHeight > 100) {
+        const before = element.scrollTop;
+        element.scrollTop = before + Math.round(element.clientHeight * 0.9);
+        element.dispatchEvent(new Event('scroll', { bubbles: true }));
+        return { moved: element.scrollTop > before, where: String(element.className).slice(0, 40) };
+      }
+      element = element.parentElement;
+    }
+    const before = window.scrollY;
+    window.scrollBy(0, document.body.scrollHeight);
+    return { moved: window.scrollY > before, where: 'window' };
+  });
+}
+
 /**
  * Lists every item of a Drive folder.
  *
  * The navigation is retried: on a huge folder the Drive UI drops the
- * connection from time to time.
+ * connection from time to time. The list is read until it stops growing and
+ * the items of every snapshot are kept, so a slow rendering cannot hide an
+ * item.
  *
  * @param {import('playwright-core').BrowserContext} context
  * @param {import('playwright-core').Page} page
  * @param {{folderId?: string, folderUrl?: string, maxScrolls?: number,
- *          retries?: number}} options
+ *          retries?: number, settle?: number}} options
  */
 export async function listFolder(
   context,
   page,
-  { folderId, folderUrl, maxScrolls = 25, retries = 3 },
+  { folderId, folderUrl, maxScrolls = 25, retries = 3, settle = 3 },
 ) {
   const url =
     folderUrl ||
@@ -66,13 +100,29 @@ export async function listFolder(
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
       await page.waitForSelector('[data-id]', { timeout: 30000 }).catch(() => {});
 
-      let items = await collectItems(page);
+      // The list is rendered piece by piece: wait until it stops growing.
+      let items = [];
+      let stable = 0;
+      const deadline = Date.now() + 30000;
+      while (Date.now() < deadline) {
+        const found = await collectItems(page);
+        const merged = mergeItems(items, found);
+        stable = merged.length === items.length ? stable + 1 : 0;
+        items = merged;
+        if (stable >= settle) break;
+        // eslint-disable-next-line no-await-in-loop
+        await page.waitForTimeout(500);
+      }
+
+      // Long folders are virtualised: scroll until nothing new appears.
       for (let i = 0; i < maxScrolls; i += 1) {
         const before = items.length;
-        await page.evaluate(() => window.scrollBy(0, document.body.scrollHeight));
+        // eslint-disable-next-line no-await-in-loop
+        const scroll = await scrollList(page);
+        // eslint-disable-next-line no-await-in-loop
         await page.waitForTimeout(1200);
-        items = await collectItems(page);
-        if (items.length === before) break;
+        items = mergeItems(items, await collectItems(page));
+        if (items.length === before && !scroll.moved) break;
       }
 
       return items.filter((item) => ITEM_ID_RE.test(item.id));

@@ -293,6 +293,7 @@ async function downloadOne(context, page, item, options, state, statePath, summa
   if (options.resume && (await isDownloaded(state, item.id, options.out))) {
     log.info(`skip ${label} ${target.name || item.id} (already downloaded)`);
     summary.skipped += 1;
+    summary.skippedNames.push(target.name || item.id);
     return { ok: true, skipped: true };
   }
 
@@ -562,6 +563,7 @@ async function main() {
     ok: 0,
     failed: 0,
     skipped: 0,
+    skippedNames: [],
     files: [],
     errors: [],
     failedFolders: [],
@@ -687,6 +689,14 @@ function report(summary, options, logPath) {
     log.info('Files that failed:');
     for (const error of summary.errors) {
       log.info(`  ${error.name || error.id} - ${error.message}`);
+    }
+  }
+
+  if (summary.skippedNames.length) {
+    log.info('');
+    log.info(`Files that were skipped (${summary.skippedNames.length}, already on the disk):`);
+    for (const name of summary.skippedNames) {
+      log.info(`  ${name}`);
     }
   }
 

@@ -178,6 +178,27 @@ Every run writes `logs/gdisk-<date>-<time>.log` with timestamps: every folder,
 every file, every error. At the end there is a summary: how many were saved,
 skipped, failed and which folders could not be read.
 
+The log shows how many items were found in every folder:
+
+```
+folder 9. Стандарты VARKA Общая папка (20 item(s))
+```
+
+When the number is lower than in the Drive interface, the list was not rendered
+completely. The tool waits until the list stops growing and scrolls it, but if
+the interface returns less than it shows, it is easier to open that folder and
+download it on its own.
+
+The summary also lists the skipped files (the ones that were already on the
+disk), they are visible apart from the errors:
+
+```
+Done. saved: 1, skipped: 2, failed: 0
+Files that were skipped (2, already on the disk):
+  14. Стандарт ...
+  15. Стандарт ...
+```
+
 ### Files that are not docx
 
 | Type | How it is fetched | When the download is forbidden |
