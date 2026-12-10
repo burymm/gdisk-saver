@@ -3,7 +3,7 @@
  * fetches binary Drive files through the direct download endpoint.
  */
 
-import { KIND, NATIVE_FORMAT, SUPPORTED_FORMATS, binaryDownloadUrl, exportUrl, idFromUrl, kindLabel, openUrl } from './links.mjs';
+import { KIND, NATIVE_FORMAT, SUPPORTED_FORMATS, binaryDownloadUrl, exportUrl, idFromUrl, kindLabel, openUrl, resourceKeyFrom } from './links.mjs';
 import { extractConfirmForm, htmlAnswerError } from './html.mjs';
 import { withRetry } from './retry.mjs';
 import { fileNameFromDisposition } from './util.mjs';
@@ -62,6 +62,36 @@ export async function resolveTargetId(context, id) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Everything the "open" endpoint tells about an id.
+ *
+ * The redirect of `open?id=` names the owning application (the kind of the
+ * file), the file behind a shortcut and the key of the shared drive the file
+ * lives in. The key is needed for the download: without it Drive answers with
+ * a web page instead of the file.
+ *
+ * @returns {Promise<{kind: string, targetId: string|null, resourceKey: string|null}>}
+ */
+export async function resolveTarget(context, id) {
+  const location = (await resolveCanonicalUrl(context, id)) || '';
+
+  let kind = KIND.FILE;
+  if (/docs\.google\.com\/document\//.test(location)) kind = KIND.DOC;
+  else if (/docs\.google\.com\/spreadsheets\//.test(location)) kind = KIND.SHEET;
+  else if (/docs\.google\.com\/presentation\//.test(location)) kind = KIND.SLIDES;
+  else if (/drive\.google\.com\/file\//.test(location)) kind = KIND.FILE;
+  else if (/drive\.google\.com\/drive\/folders\//.test(location)) kind = KIND.FOLDER;
+
+  const targetId = idFromUrl(location);
+  const resourceKey = resourceKeyFrom(location);
+
+  return {
+    kind,
+    targetId: targetId && targetId !== id ? targetId : null,
+    resourceKey,
+  };
 }
 
 /**

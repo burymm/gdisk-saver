@@ -13,6 +13,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { extractConfirmForm, htmlAnswerError } from './html.mjs';
 import { withRetry } from './retry.mjs';
+import { fileNameFromDisposition } from './util.mjs';
 
 const REDIRECTS = [301, 302, 303, 307, 308];
 
@@ -58,9 +59,13 @@ export async function fetchWithCookies(context, url, { headers = {}, maxRedirect
  *
  * @param {import('playwright-core').BrowserContext} context
  * @param {{url: string, destination: string, resume?: boolean,
+ *          headers?: Record<string, string>,
  *          onProgress?: (bytes: number, total: number) => void}} options
  */
-export async function streamToFile(context, { url, destination, resume = true, onProgress }) {
+export async function streamToFile(
+  context,
+  { url, destination, resume = true, onProgress, headers: extraHeaders = {} },
+) {
   await mkdir(dirname(destination), { recursive: true });
 
   let existing = 0;
@@ -73,7 +78,7 @@ export async function streamToFile(context, { url, destination, resume = true, o
   }
 
   const headers = existing > 0 ? { Range: `bytes=${existing}-` } : {};
-  let response = await fetchWithCookies(context, url, { headers });
+  let response = await fetchWithCookies(context, url, { headers: { ...extraHeaders, ...headers } });
 
   // A range that starts behind the end of the file means the file on the disk
   // is already complete.
@@ -118,7 +123,15 @@ export async function streamToFile(context, { url, destination, resume = true, o
 
   await pipeline(body, createWriteStream(destination, { flags: append ? 'a' : 'w' }));
 
-  return { bytes: written, complete: true, total };
+  return {
+    bytes: written,
+    complete: true,
+    total,
+    // The name that the grid shows has no extension ("Закрытие смены Видео"),
+    // the server sends the true one ("Закрытие смены.mp4").
+    fileName: fileNameFromDisposition(response.headers.get('content-disposition')),
+    contentType: response.headers.get('content-type') || null,
+  };
 }
 
 /**

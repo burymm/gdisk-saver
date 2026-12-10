@@ -8,7 +8,7 @@ import test from 'node:test';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claimPath, isDownloaded, loadState, remember, saveState } from '../src/state.mjs';
+import { claimPath, isDownloaded, loadState, remember, renameClaim, saveState } from '../src/state.mjs';
 
 test('the state survives a save and a load', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'gds-state-'));
@@ -94,4 +94,42 @@ test('a reserved path is not given to another file', () => {
   assert.notEqual(first, second);
   assert.equal(claims.get('ID1'), first);
   assert.equal(claims.get('ID2'), second);
+});
+
+test('a file is renamed to the name that the server sends', () => {
+  const state = { version: 1, files: {} };
+  const claims = new Map();
+
+  const before = claimPath(state, claims, 'ID1', ['folder'], 'Закрытие смены Видео');
+  assert.equal(before, 'folder/Закрытие смены Видео');
+
+  const after = renameClaim(state, claims, 'ID1', ['folder'], 'Закрытие смены.mp4');
+  assert.equal(after, 'folder/Закрытие смены.mp4');
+  assert.equal(state.files.ID1.path, after);
+});
+
+test('the rename does not land on another file', () => {
+  const state = { version: 1, files: {} };
+  const claims = new Map();
+
+  claimPath(state, claims, 'ID1', ['folder'], 'video.mp4');
+  const renamed = renameClaim(state, claims, 'ID2', ['folder'], 'video.mp4');
+
+  assert.notEqual(renamed, 'folder/video.mp4');
+  assert.match(renamed, /video\.mp4 \(2\)$/);
+});
+
+test('the resume continues the file after the rename', () => {
+  const state = { version: 1, files: {} };
+  const claims = new Map();
+
+  claimPath(state, claims, 'ID1', ['folder'], 'Закрытие смены Видео');
+  const renamed = renameClaim(state, claims, 'ID1', ['folder'], 'Закрытие смены.mp4');
+
+  // the next run has to find the same file, the resume continues it
+  const nextState = { version: 1, files: JSON.parse(JSON.stringify(state.files)) };
+  const nextClaims = new Map();
+  const again = claimPath(nextState, nextClaims, 'ID1', ['folder'], 'Закрытие смены Видео');
+
+  assert.equal(again, renamed);
 });

@@ -84,6 +84,13 @@ test('fileNameFromDisposition handles plain and RFC 5987 headers', () => {
     fileNameFromDisposition("attachment; filename*=UTF-8''%D0%9E%D1%82%D1%87%D0%B5%D1%82.docx"),
     'Отчет.docx',
   );
+  // the encoded name wins, it carries the real characters
+  assert.equal(
+    fileNameFromDisposition(
+      'attachment; filename="a b.mp4"; filename*=UTF-8\'\'%D0%92%D0%B0%D0%BA%D1%80%D1%8B%D1%82%D0%B5%D0%BC.mp4',
+    ),
+    'Вакрытем.mp4',
+  );
   assert.equal(fileNameFromDisposition(null), null);
 });
 

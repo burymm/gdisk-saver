@@ -4,7 +4,7 @@
  */
 
 import { KIND, resourceKeyFrom } from './links.mjs';
-import { resolveCanonicalUrl, resolveKind } from './download.mjs';
+import { resolveCanonicalUrl, resolveTarget } from './download.mjs';
 import { withRetry } from './retry.mjs';
 
 const ITEM_ID_RE = /^[a-zA-Z0-9_-]{20,}$/;
@@ -158,7 +158,7 @@ export async function* walkFolder(
     path = [],
     seen = new Set(),
     list = listFolder,
-    resolve = resolveKind,
+    resolve = resolveTarget,
     canonical = resolveCanonicalUrl,
     resourceKey = null,
   },
@@ -171,14 +171,26 @@ export async function* walkFolder(
     return;
   }
 
+  // The files of a shared drive are only reachable with the key of the drive.
+  // The key comes with the link of the folder, so it is looked up here when
+  // the run did not bring it along.
+  let folderKey = resourceKey;
+  if (!folderKey && !String(folderId).startsWith('http')) {
+    try {
+      folderKey = resourceKeyFrom(await canonical(context, folderId));
+    } catch {
+      folderKey = null;
+    }
+  }
+
   yield { type: 'folder', path, count: items.length };
 
   for (const item of items) {
-    let kind;
+    let target;
     try {
-      // The network drops from time to time: the kind of the file is worth
-      // another try, otherwise the file is lost for the whole run.
-      kind = await withRetry(() => resolve(context, item.id), {
+      // The network drops from time to time: the answer about the item is
+      // worth another try, otherwise the file is lost for the whole run.
+      target = await withRetry(() => resolve(context, item.id), {
         attempts: 3,
         delayMs: 1000,
       });
@@ -186,6 +198,8 @@ export async function* walkFolder(
       yield { type: 'error', path: [...path, item.name], id: item.id, error };
       continue;
     }
+
+    const kind = target.kind || KIND.FILE;
 
     if (kind === KIND.FOLDER) {
       if (!recursive) {
@@ -207,7 +221,7 @@ export async function* walkFolder(
       }
 
       // The children of a shared drive are only reachable with its key.
-      const childKey = resourceKeyFrom(folderUrl) || resourceKey;
+      const childKey = resourceKeyFrom(folderUrl) || target.resourceKey || folderKey;
 
       yield* walkFolder(context, page, {
         folderId: folderUrl || item.id,
@@ -222,6 +236,16 @@ export async function* walkFolder(
       continue;
     }
 
-    yield { type: 'file', id: item.id, kind, name: item.name, path, resourceKey };
+    yield {
+      type: 'file',
+      id: item.id,
+      kind,
+      name: item.name,
+      path,
+      // The key of the shared drive the file lives in.
+      resourceKey: target.resourceKey || folderKey,
+      // A shortcut points at another file: the download wants the target.
+      targetId: target.targetId || null,
+    };
   }
 }

@@ -5,11 +5,23 @@
  * file in its preview: the browser asks for the bytes of the file and the
  * answer can be saved. The tool watches the requests of the preview page and
  * writes the answer of the media request to the disk.
+ *
+ * A video is played in pieces, so the browser asks for ranges of it. The
+ * address of the media is the same for every piece, so the tool asks for it
+ * again from the beginning and writes the whole file.
  */
 
 import { streamToFile } from './binary.mjs';
 
-const MEDIA_HOSTS = /googleusercontent\.com|drive\.google\.com\/.*download/i;
+// The bytes of a file come from the hosts of Google: the pictures of a
+// preview from "*.googleusercontent.com", the videos from
+// "drive.usercontent.google.com" and the downloads from "drive.google.com".
+const MEDIA_HOSTS = /googleusercontent\.com|usercontent\.google\.com|drive\.google\.com\/.*download/i;
+
+/** True when the answer comes from a host that serves the bytes of a file. */
+export function mediaHost(url) {
+  return MEDIA_HOSTS.test(String(url || ''));
+}
 
 /** File types that are never the file we are looking for. */
 function isInteresting(headers) {
@@ -22,29 +34,63 @@ function isInteresting(headers) {
   return true;
 }
 
+/** The type of the file that is looked for, to tell it from the pictures. */
+function typeMatches(candidate, expected) {
+  if (!expected) return true;
+  const type = String(candidate.type || '').toLowerCase();
+  if (expected === 'video') return type.startsWith('video/');
+  if (expected === 'image') return type.startsWith('image/');
+  if (expected === 'pdf') return type === 'application/pdf';
+  return true;
+}
+
+/**
+ * Picks the answer that carries the wanted file.
+ *
+ * The preview asks for the pictures of the page as well, so the type of the
+ * file decides. Without a known type the biggest answer wins.
+ */
+export function pickMedia(found, expected = null) {
+  if (!found.length) return null;
+
+  const wanted = found.filter((candidate) => typeMatches(candidate, expected));
+  const candidates = wanted.length ? wanted : found;
+  return candidates.sort((a, b) => b.length - a.length)[0];
+}
+
 /**
  * Opens the preview of a file and saves the media that the browser requests.
  *
  * @param {import('playwright-core').BrowserContext} context
  * @param {import('playwright-core').Page} page
- * @param {{id: string, destination: string, timeout?: number}} options
+ * @param {{id: string, destination: string, timeout?: number,
+ *          expected?: string, referer?: string}} options
  */
-export async function interceptFile(context, page, { id, destination, timeout = 60000 }) {
+export async function interceptFile(
+  context,
+  page,
+  { id, destination, timeout = 60000, expected = null, referer = null },
+) {
   const found = [];
+  const preview = `https://drive.google.com/file/d/${id}/preview`;
 
   const onResponse = (response) => {
     const url = response.url();
-    if (!MEDIA_HOSTS.test(url)) return;
+    if (!mediaHost(url)) return;
     const headers = response.headers();
     if (!isInteresting(headers)) return;
-    found.push({ url, type: headers['content-type'], length: Number(headers['content-length'] || 0) });
+    found.push({
+      url,
+      type: headers['content-type'],
+      length: Number(headers['content-length'] || 0),
+    });
   };
 
   page.on('response', onResponse);
 
   try {
     await page
-      .goto(`https://drive.google.com/file/d/${id}/preview`, {
+      .goto(preview, {
         waitUntil: 'domcontentloaded',
         timeout,
       })
@@ -59,13 +105,18 @@ export async function interceptFile(context, page, { id, destination, timeout = 
       throw new Error('The preview did not request the file.');
     }
 
-    // The biggest answer is the file itself.
-    const candidate = found.sort((a, b) => b.length - a.length)[0];
+    // The media of the wanted type comes first, the biggest one wins after
+    // that: the preview asks for the pictures of the page as well.
+    const candidate = pickMedia(found, expected);
+    if (!candidate) throw new Error('The preview did not request the file.');
+
+    const headers = referer ? { Referer: referer } : {};
 
     const result = await streamToFile(context, {
       url: candidate.url,
       destination,
       resume: true,
+      headers,
     });
 
     return { ...result, url: candidate.url, type: candidate.type };

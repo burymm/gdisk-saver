@@ -10,7 +10,7 @@
  */
 
 import { existsSync } from 'node:fs';
-import { readFile, rm, stat } from 'node:fs/promises';
+import { readFile, rename, rm, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { archiveName, writeZip } from '../src/archive.mjs';
@@ -21,10 +21,10 @@ import { streamToFile } from '../src/binary.mjs';
 import { walkFolder } from '../src/drive.mjs';
 import { assertFormatSupported, fetchDocument, resolveKind, resolveTargetId } from '../src/download.mjs';
 import { interceptFile } from '../src/intercept.mjs';
-import { binaryDownloadUrl, KIND, NATIVE_FORMAT, kindLabel, parseLink } from '../src/links.mjs';
+import { binaryDownloadUrl, KIND, NATIVE_FORMAT, kindLabel, parseLink, resourceKeyFrom } from '../src/links.mjs';
 import { createLogger, log, logFileName } from '../src/logger.mjs';
 import { appendManifest, saveDownload } from '../src/save.mjs';
-import { isDownloaded, claimPath, loadState, remember, saveState } from '../src/state.mjs';
+import { isDownloaded, claimPath, loadState, remember, renameClaim, saveState } from '../src/state.mjs';
 import { c, createPrompter, ensureDir, humanSize, safeFileName } from '../src/util.mjs';
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -283,6 +283,7 @@ async function downloadOne(context, page, item, options, state, statePath, summa
     name: item.name,
     path: item.path || [],
     resourceKey: item.resourceKey || null,
+    targetId: item.targetId || null,
   };
 
   if (options.dryRun) {
@@ -317,7 +318,7 @@ async function downloadOne(context, page, item, options, state, statePath, summa
       const saved = await saveDownload(result, options.out, target.path);
       result = { ...result, ...saved };
     } else {
-      let exportId = item.id;
+      let exportId = item.targetId || item.id;
       const resourceKey = target.resourceKey;
       try {
         result = await fetchDocument(context, {
@@ -392,33 +393,51 @@ async function downloadOne(context, page, item, options, state, statePath, summa
 }
 
 /**
- * Binary files: a direct download, optionally the preview interception.
+ * The kind of media that is expected, from the name of the grid.
  *
- * The name that the Drive grid shows is not unique inside a folder (it
- * carries the type of the file and it has no extension), so the path of the
- * file is reserved before the download. Without that the second file of a
- * name would land on the first one, and the resume would continue the wrong
- * file.
+ * The name that the Drive grid shows carries the type of the file
+ * ("Закрытие смены Видео"), and the preview of a folder asks for the
+ * pictures of the page as well. The type tells the two apart.
+ */
+function expectedMedia(name) {
+  const text = String(name || '');
+  if (/Видео$/.test(text)) return 'video';
+  if (/Изображение$/.test(text)) return 'image';
+  if (/PDF$/.test(text)) return 'pdf';
+  return null;
+}
+
+/**
+ * Binary files: a direct download, the preview interception as a fallback.
+ *
+ * Three things make the download harder than it looks:
+ *
+ *  - the name that the Drive grid shows is not unique (it carries the type
+ *    of the file and it has no extension), so the path of the file is
+ *    reserved before the download. Without that the second file of a name
+ *    would land on the first one and the resume would continue the wrong file.
+ *  - the server sends the true name of the file in the content disposition
+ *    header ("Закрытие смены.mp4"), the file is renamed to it afterwards.
+ *  - a shortcut points at another file, the download wants the target.
  */
 async function downloadBinary(context, page, target, options, summary, state, claims) {
   const folder = target.path.map((part) => safeFileName(part, 'folder'));
-  const fileName = safeFileName(target.name || `${target.id}.bin`, `${target.id}.bin`);
-  const relative = claimPath(state, claims, target.id, folder, fileName);
+  const gridName = safeFileName(target.name || `${target.id}.bin`, `${target.id}.bin`);
+  const relative = claimPath(state, claims, target.id, folder, gridName);
   const destination = join(options.out, relative);
 
-  const attempt = async (url) => {
+  // A shortcut in Drive cannot be downloaded, the target can.
+  const downloadId = target.targetId || target.id;
+  const url = binaryDownloadUrl(downloadId, target.resourceKey);
+
+  const attempt = async () => {
     const result = await streamToFile(context, { url, destination, resume: true });
-    return {
-      ...result,
-      path: destination,
-      relative,
-      fileName,
-      size: result.bytes,
-    };
+    return { ...result, bytes: result.bytes };
   };
 
+  let result;
   try {
-    return await attempt(binaryDownloadUrl(target.id, target.resourceKey));
+    result = await attempt();
   } catch (error) {
     // The owner of the file disabled the download: the preview still loads the
     // bytes, so the file is saved from there. The other failures are not worth
@@ -427,19 +446,39 @@ async function downloadBinary(context, page, target, options, summary, state, cl
     if (!options.intercept && !refused) throw error;
 
     log.warn(`${error.message} - trying the preview interception.`);
-    const result = await interceptFile(context, page, {
-      id: target.id,
+    result = await interceptFile(context, page, {
+      id: downloadId,
       destination,
       timeout: refused ? 30000 : 60000,
+      expected: expectedMedia(target.name),
+      referer: `https://drive.google.com/file/d/${downloadId}/preview`,
     });
-    return {
-      ...result,
-      path: destination,
-      relative,
-      fileName,
-      size: result.bytes,
-    };
   }
+
+  // The server knows the true name of the file, the grid does not.
+  const trueName = result.fileName ? safeFileName(result.fileName, gridName) : null;
+  let finalRelative = relative;
+  let finalPath = destination;
+
+  if (trueName && trueName !== gridName) {
+    const renamed = renameClaim(state, claims, target.id, folder, trueName);
+    const renamedPath = join(options.out, renamed);
+    if (renamedPath !== destination) {
+      await rename(destination, renamedPath).catch((error) => {
+        log.warn(`Could not rename ${gridName} to ${trueName}: ${error.message}`);
+      });
+      finalRelative = renamed;
+      finalPath = renamedPath;
+    }
+  }
+
+  return {
+    ...result,
+    path: finalPath,
+    relative: finalRelative,
+    fileName: finalRelative.split(/[\\/]/).pop(),
+    size: result.bytes,
+  };
 }
 
 /** Walks the sources and hands the files over to the workers. */
@@ -466,6 +505,7 @@ async function runSources(context, navigator, pages, sources, options, state, st
         for await (const event of walkFolder(context, navigator, {
           folderId: source.folderId,
           recursive: options.recursive,
+          resourceKey: source.resourceKey || null,
         })) {
           if (event.type === 'file') {
             queue.push({
@@ -475,6 +515,7 @@ async function runSources(context, navigator, pages, sources, options, state, st
               path: event.path,
               url: event.id,
               resourceKey: event.resourceKey || null,
+              targetId: event.targetId || null,
             });
           } else if (event.type === 'folder') {
             log.info(
@@ -549,7 +590,13 @@ async function collectSources(options, context) {
     }
     if (seen.has(parsed.id)) continue;
     seen.add(parsed.id);
-    sources.push({ kind: 'folder', folderId: parsed.id });
+    // The key of a shared drive comes with the link, it is needed for the
+    // files of the drive.
+    sources.push({
+      kind: 'folder',
+      folderId: parsed.id,
+      resourceKey: resourceKeyFrom(parsed.raw),
+    });
   }
 
   return sources;

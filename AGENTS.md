@@ -92,13 +92,21 @@ the bytes. Two html answers are possible:
 same name can occur twice in one folder and the extension is missing. The
 destination path of every file is therefore reserved in the state before the
 download (`claimPath`): two files of the same name never overwrite each other
-and the resume always continues the right file.
+and the resume always continues the right file. The server sends the true name
+in the `Content-Disposition` header (`Закрытие смены.mp4`), the file is
+renamed to it afterwards (`renameClaim`).
 
 **Shared drives** (`Общая папка`) answer `drive.google.com/open?id=` with a
 redirect that carries a `resourcekey`. The walk keeps the canonical url of a
 folder and the key of it, because the children of a shared drive are only
 reachable with that key — without it Drive answers with a web page instead of
-the file.
+the file. The key comes from the link of the folder (the root of a run) or
+from the redirect of the folder itself.
+
+**Shortcuts** point at another file. The `open?id=` redirect names the target,
+so `resolveTarget` returns the kind, the target id and the key of a file in one
+request. A shortcut to a video or to a photo is downloaded like every other
+file.
 
 **The folder list** is rendered by JavaScript and virtualised: the tool waits
 until the list stops growing and scrolls the container that really scrolls
@@ -164,6 +172,33 @@ A useful way to read a log: group the failures by their message, not by their
 file, and look at the *time* of the failures. Failures that come in bursts
 and hit whole folders are a property of the folders (the key, the name), a
 failure that stands alone is a property of the file.
+
+## The name of a file on the disk
+
+The grid shows the name with the type of the file and without the extension
+(`Закрытие смены Видео`), and that name is not unique inside a folder. The
+path of a file is therefore reserved in the state before the download
+(`claimPath`), and the true name of the server (`Content-Disposition`) is used
+to rename the file afterwards (`renameClaim`).
+
+The two steps have to stay in this order, and the state has to carry the new
+path:
+
+- the path of a file that is being downloaded may not change, the resume
+  continues it;
+- the name of the grid is only a fallback, the name of the server is the
+  real one;
+- two files of a folder can carry the same name *and* the same real name, so
+  the rename needs a reservation of its own.
+
+## The preview as a fallback
+
+When the download of a binary file is refused, the file is saved from the
+preview of Drive: the browser asks for the bytes and the answer is written to
+the disk. The preview of a video is played in pieces, so the tool takes the
+address of the media and asks for it again from the beginning. The type of the
+media is taken from the name of the grid (`expectedMedia`), the preview asks
+for the pictures of the page as well.
 
 ## Debugging a run
 

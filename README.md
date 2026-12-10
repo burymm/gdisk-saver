@@ -212,12 +212,21 @@ not limited by the memory of the process.
 Two files of a folder can carry the same name (the grid shows the name with
 the type of the file and without the extension), so the path of every file is
 reserved in the state before the download. Two files of one name therefore
-never land on each other, and the resume always continues the right file.
+never overwrite each other, and the resume always continues the right file.
+
+The name of the grid has no extension ("Закрытие смены Видео"), the server
+sends the true name of the file in the `Content-Disposition` header
+("Закрытие смены.mp4"). The file is renamed to it, so the videos and the
+photos keep their extension.
 
 The files of a shared drive (`Общая папка`) are only reachable with the key
 that the link of the drive carries. The tool keeps that key while it walks the
 drive and sends it with every download, otherwise Drive answers with a web
 page instead of the file.
+
+A shortcut in Drive points at another file. The tool reads the target of the
+shortcut and downloads that, so a shortcut to a video or to a photo is saved
+like every other file.
 
 ## Documents that cannot be exported
 

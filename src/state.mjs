@@ -54,13 +54,41 @@ export function remember(state, id, { path, size, name }) {
 }
 
 /**
- * Reserves the path of a document that is about to be downloaded.
+ * Reserves a name inside a folder for a document.
  *
  * The name that the Drive grid shows is not unique: it carries the type of
  * the file and it has no extension, so two files of a folder can carry the
- * same name. Without a reservation the second file would land on the first
- * one and the resume would continue the wrong file. The reservation is kept
- * in the state, so the next run finds the same path again.
+ * same name. The reservation keeps them apart.
+ *
+ * @param {object} state
+ * @param {Map<string, string>} claims the paths that are already taken
+ * @param {string} id
+ * @param {string[]} folder the path of the folder inside the output
+ * @param {string} name the name of the file
+ * @returns {string} the path relative to the output directory
+ */
+export function reserveName(state, claims, id, folder, name) {
+  const taken = new Set([
+    ...Object.values(state.files).map((entry) => entry.path),
+    ...claims.values(),
+  ]);
+
+  let relative = join(...folder, name);
+  let counter = 2;
+  while (taken.has(relative)) {
+    relative = join(...folder, `${name} (${counter})`);
+    counter += 1;
+  }
+
+  claims.set(id, relative);
+  return relative;
+}
+
+/**
+ * Reserves the path of a document that is about to be downloaded.
+ *
+ * The path is kept in the state, so the next run finds the same file again
+ * and the resume continues the right one.
  *
  * @param {object} state
  * @param {Map<string, string>} claims the paths that are already taken
@@ -76,24 +104,33 @@ export function claimPath(state, claims, id, folder, name) {
     return known;
   }
 
-  const taken = new Set([
-    ...Object.values(state.files).map((entry) => entry.path),
-    ...claims.values(),
-  ]);
-
-  let relative = join(...folder, name);
-  let counter = 2;
-  while (taken.has(relative)) {
-    relative = join(...folder, `${name} (${counter})`);
-    counter += 1;
-  }
-
-  claims.set(id, relative);
+  const relative = reserveName(state, claims, id, folder, name);
   state.files[id] = {
     path: relative,
     size: null,
     name: name || null,
     at: new Date().toISOString(),
   };
+  return relative;
+}
+
+/**
+ * Moves a document to another path and keeps the state in step.
+ *
+ * The name that the grid shows has no extension ("Закрытие смены Видео"),
+ * the server sends the true name ("Закрытие смены.mp4"). The file is renamed
+ * once it is on the disk.
+ *
+ * @param {object} state
+ * @param {Map<string, string>} claims the paths that are already taken
+ * @param {string} id
+ * @param {string[]} folder the path of the folder inside the output
+ * @param {string} name the true name of the file
+ * @returns {string} the path relative to the output directory
+ */
+export function renameClaim(state, claims, id, folder, name) {
+  const relative = reserveName(state, claims, id, folder, name);
+  const entry = state.files[id] || {};
+  state.files[id] = { ...entry, path: relative, name };
   return relative;
 }

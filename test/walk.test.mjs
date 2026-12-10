@@ -29,7 +29,7 @@ test('a broken folder is reported and the walk continues', async () => {
   };
 
   // the kind of every item is a plain file
-  const resolve = async () => 'doc';
+  const resolve = async () => ({ kind: 'doc', targetId: null, resourceKey: null });
   const canonical = async () => null;
 
   const events = [];
@@ -81,7 +81,11 @@ test('the key of a shared drive reaches its files', async () => {
     {
       folderId: 'root',
       list,
-      resolve: async (context, id) => (id === ID('A') ? 'folder' : 'file'),
+      resolve: async (context, id) => ({
+        kind: id === ID('A') ? 'folder' : 'file',
+        targetId: null,
+        resourceKey: null,
+      }),
       canonical,
     },
   )) {
@@ -93,6 +97,56 @@ test('the key of a shared drive reaches its files', async () => {
   assert.equal(file.resourceKey, 'KEY123');
 });
 
+test('the key of the root folder reaches its files', async () => {
+  const tree = { root: [{ id: ID('B'), name: 'video.mp4' }] };
+  const list = async () => tree.root;
+
+  // The root folder is a shared drive, its canonical url carries the key.
+  const canonical = async (context, id) =>
+    id === 'root'
+      ? 'https://drive.google.com/drive/folders/ROOT?resourcekey=ROOTKEY'
+      : null;
+
+  const events = [];
+  for await (const event of walkFolder(
+    {},
+    {},
+    {
+      folderId: 'root',
+      list,
+      resolve: async () => ({ kind: 'file', targetId: null, resourceKey: null }),
+      canonical,
+    },
+  )) {
+    events.push(event);
+  }
+
+  const file = events.find((event) => event.type === 'file');
+  assert.ok(file, 'the file was yielded');
+  assert.equal(file.resourceKey, 'ROOTKEY');
+});
+
+test('a shortcut tells the file behind it', async () => {
+  const tree = { root: [{ id: ID('B'), name: 'video.mp4' }] };
+  const list = async () => tree.root;
+
+  const events = [];
+  for await (const event of walkFolder(
+    {},
+    {},
+    {
+      folderId: 'root',
+      list,
+      resolve: async () => ({ kind: 'file', targetId: 'TARGET123', resourceKey: null }),
+    },
+  )) {
+    events.push(event);
+  }
+
+  const file = events.find((event) => event.type === 'file');
+  assert.equal(file.targetId, 'TARGET123');
+});
+
 test('a file of a drive without a key has no key', async () => {
   const tree = { root: [{ id: ID('B'), name: 'file.pdf' }] };
   const list = async () => tree.root;
@@ -101,7 +155,11 @@ test('a file of a drive without a key has no key', async () => {
   for await (const event of walkFolder(
     {},
     {},
-    { folderId: 'root', list, resolve: async () => 'file' },
+    {
+      folderId: 'root',
+      list,
+      resolve: async () => ({ kind: 'file', targetId: null, resourceKey: null }),
+    },
   )) {
     events.push(event);
   }
