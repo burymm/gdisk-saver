@@ -3,22 +3,28 @@
  */
 
 import { appendFile, mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { safeFileName, uniquePath } from './util.mjs';
 
 /**
  * Writes a downloaded document into the output directory without overwriting
  * existing files. The optional `path` keeps the structure of the Drive folders.
+ *
+ * Two documents of a folder can carry the same name, so the file is written
+ * next to the others under a free name ("name (2).docx"). The path that is
+ * returned is the path of the file that was really written - the state needs
+ * it to find the file again.
  */
 export async function saveDownload(result, outDir, path = []) {
   const fileName = safeFileName(result.fileName, 'document.bin');
-  const targetDir = path.length ? join(outDir, ...path.map((part) => safeFileName(part, 'folder'))) : outDir;
+  const folder = path.map((part) => safeFileName(part, 'folder'));
+  const targetDir = folder.length ? join(outDir, ...folder) : outDir;
   await mkdir(targetDir, { recursive: true });
   const fullPath = await uniquePath(targetDir, fileName);
   await writeFile(fullPath, result.body);
   return {
     path: fullPath,
-    relative: path.length ? join(...path.map((part) => safeFileName(part, 'folder')), fileName) : fileName,
+    relative: folder.length ? join(...folder, basename(fullPath)) : basename(fullPath),
     fileName,
     size: result.size,
   };

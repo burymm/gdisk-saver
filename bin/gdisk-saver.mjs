@@ -17,14 +17,14 @@ import { archiveName, writeZip } from '../src/archive.mjs';
 import { ensureAuthenticated, openBrowser, resolveChannel } from '../src/browser.mjs';
 import { captureAsPdf } from '../src/capture-pdf.mjs';
 import { applyCookies, parseCookies } from '../src/cookies.mjs';
-import { binaryUrl, streamToFile } from '../src/binary.mjs';
+import { streamToFile } from '../src/binary.mjs';
 import { walkFolder } from '../src/drive.mjs';
 import { assertFormatSupported, fetchDocument, resolveKind, resolveTargetId } from '../src/download.mjs';
 import { interceptFile } from '../src/intercept.mjs';
-import { KIND, NATIVE_FORMAT, kindLabel, parseLink } from '../src/links.mjs';
+import { binaryDownloadUrl, KIND, NATIVE_FORMAT, kindLabel, parseLink } from '../src/links.mjs';
 import { createLogger, log, logFileName } from '../src/logger.mjs';
 import { appendManifest, saveDownload } from '../src/save.mjs';
-import { isDownloaded, loadState, remember, saveState } from '../src/state.mjs';
+import { isDownloaded, claimPath, loadState, remember, saveState } from '../src/state.mjs';
 import { c, createPrompter, ensureDir, humanSize, safeFileName } from '../src/util.mjs';
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -275,13 +275,14 @@ class AsyncQueue {
  *
  * @returns {Promise<{ok: boolean, path?: string, relative?: string, size?: number}>}
  */
-async function downloadOne(context, page, item, options, state, statePath, summary) {
+async function downloadOne(context, page, item, options, state, statePath, summary, claims) {
   const label = kindLabel(item.kind);
   const target = {
     id: item.id,
     kind: item.kind,
     name: item.name,
     path: item.path || [],
+    resourceKey: item.resourceKey || null,
   };
 
   if (options.dryRun) {
@@ -304,7 +305,7 @@ async function downloadOne(context, page, item, options, state, statePath, summa
     let result;
 
     if (item.kind === KIND.FILE) {
-      result = await downloadBinary(context, page, target, options, summary);
+      result = await downloadBinary(context, page, target, options, summary, state, claims);
     } else if (options.capture) {
       log.step(`Capturing ${target.name || item.id} ...`);
       result = await captureAsPdf(context, page, {
@@ -317,8 +318,14 @@ async function downloadOne(context, page, item, options, state, statePath, summa
       result = { ...result, ...saved };
     } else {
       let exportId = item.id;
+      const resourceKey = target.resourceKey;
       try {
-        result = await fetchDocument(context, { kind: item.kind, id: exportId, format });
+        result = await fetchDocument(context, {
+          kind: item.kind,
+          id: exportId,
+          format,
+          resourceKey,
+        });
       } catch (error) {
         // A shortcut in Drive answers 404, the export wants the id of the target.
         const targetId = await resolveTargetId(context, exportId);
@@ -326,7 +333,12 @@ async function downloadOne(context, page, item, options, state, statePath, summa
           log.info(`${target.name || item.id} is a shortcut, using the target ${targetId}.`);
           exportId = targetId;
           try {
-            result = await fetchDocument(context, { kind: item.kind, id: exportId, format });
+            result = await fetchDocument(context, {
+              kind: item.kind,
+              id: exportId,
+              format,
+              resourceKey,
+            });
           } catch {
             result = null;
           }
@@ -379,36 +391,51 @@ async function downloadOne(context, page, item, options, state, statePath, summa
   }
 }
 
-/** Binary files: a direct download, optionally the preview interception. */
-async function downloadBinary(context, page, target, options, summary) {
+/**
+ * Binary files: a direct download, optionally the preview interception.
+ *
+ * The name that the Drive grid shows is not unique inside a folder (it
+ * carries the type of the file and it has no extension), so the path of the
+ * file is reserved before the download. Without that the second file of a
+ * name would land on the first one, and the resume would continue the wrong
+ * file.
+ */
+async function downloadBinary(context, page, target, options, summary, state, claims) {
   const folder = target.path.map((part) => safeFileName(part, 'folder'));
   const fileName = safeFileName(target.name || `${target.id}.bin`, `${target.id}.bin`);
-  const destination = join(options.out, ...folder, fileName);
+  const relative = claimPath(state, claims, target.id, folder, fileName);
+  const destination = join(options.out, relative);
 
   const attempt = async (url) => {
     const result = await streamToFile(context, { url, destination, resume: true });
     return {
       ...result,
       path: destination,
-      relative: join(...folder, fileName),
+      relative,
       fileName,
       size: result.bytes,
     };
   };
 
   try {
-    return await attempt(binaryUrl(target.id));
+    return await attempt(binaryDownloadUrl(target.id, target.resourceKey));
   } catch (error) {
-    if (!options.intercept) throw error;
+    // The owner of the file disabled the download: the preview still loads the
+    // bytes, so the file is saved from there. The other failures are not worth
+    // a preview, they need --intercept.
+    const refused = error.kind === 'refused';
+    if (!options.intercept && !refused) throw error;
+
     log.warn(`${error.message} - trying the preview interception.`);
     const result = await interceptFile(context, page, {
       id: target.id,
       destination,
+      timeout: refused ? 30000 : 60000,
     });
     return {
       ...result,
       path: destination,
-      relative: join(...folder, fileName),
+      relative,
       fileName,
       size: result.bytes,
     };
@@ -419,12 +446,16 @@ async function downloadBinary(context, page, target, options, summary) {
 async function runSources(context, navigator, pages, sources, options, state, statePath, summary) {
   const queue = new AsyncQueue();
 
+  // The paths of the files that are already taken, so that two files of the
+  // same name do not land on each other.
+  const claims = new Map();
+
   const workers = pages.map(async (page) => {
     for (;;) {
       const item = await queue.next();
       if (!item) break;
       // eslint-disable-next-line no-await-in-loop
-      await downloadOne(context, page, item, options, state, statePath, summary);
+      await downloadOne(context, page, item, options, state, statePath, summary, claims);
     }
   });
 
@@ -443,6 +474,7 @@ async function runSources(context, navigator, pages, sources, options, state, st
               name: event.name,
               path: event.path,
               url: event.id,
+              resourceKey: event.resourceKey || null,
             });
           } else if (event.type === 'folder') {
             log.info(
@@ -782,6 +814,7 @@ async function interactiveLoop(context, page, options, summary, state) {
             state,
             options.stateFile,
             summary,
+            new Map(),
           );
         }
       } catch (error) {

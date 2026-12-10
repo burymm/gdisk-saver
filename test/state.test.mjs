@@ -8,7 +8,7 @@ import test from 'node:test';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isDownloaded, loadState, remember, saveState } from '../src/state.mjs';
+import { claimPath, isDownloaded, loadState, remember, saveState } from '../src/state.mjs';
 
 test('the state survives a save and a load', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'gds-state-'));
@@ -57,4 +57,41 @@ test('an unknown document is never skipped', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'gds-out-'));
   const state = { version: 1, files: {} };
   assert.equal(await isDownloaded(state, 'ID1', dir), false);
+});
+
+test('two files of the same name get different paths', () => {
+  const state = { version: 1, files: {} };
+  const claims = new Map();
+
+  const first = claimPath(state, claims, 'ID1', ['folder'], 'Декларация.pdf PDF');
+  const second = claimPath(state, claims, 'ID2', ['folder'], 'Декларация.pdf PDF');
+
+  assert.notEqual(first, second);
+});
+
+test('the path of a file stays the same over the runs', () => {
+  const state = { version: 1, files: {} };
+  const claims = new Map();
+
+  const first = claimPath(state, claims, 'ID1', ['folder'], 'file.pdf');
+  const second = claimPath(state, claims, 'ID2', ['folder'], 'file.pdf');
+
+  // the second run reads the paths of the first one
+  const nextState = { version: 1, files: JSON.parse(JSON.stringify(state.files)) };
+  const nextClaims = new Map();
+
+  assert.equal(claimPath(nextState, nextClaims, 'ID1', ['folder'], 'file.pdf'), first);
+  assert.equal(claimPath(nextState, nextClaims, 'ID2', ['folder'], 'file.pdf'), second);
+});
+
+test('a reserved path is not given to another file', () => {
+  const state = { version: 1, files: {} };
+  const claims = new Map();
+
+  const first = claimPath(state, claims, 'ID1', ['folder'], 'file.pdf');
+  const second = claimPath(state, claims, 'ID2', ['folder'], 'file.pdf');
+
+  assert.notEqual(first, second);
+  assert.equal(claims.get('ID1'), first);
+  assert.equal(claims.get('ID2'), second);
 });

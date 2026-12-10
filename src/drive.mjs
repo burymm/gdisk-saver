@@ -3,8 +3,9 @@
  * (authenticated) web UI and returns their ids and names.
  */
 
-import { KIND } from './links.mjs';
+import { KIND, resourceKeyFrom } from './links.mjs';
 import { resolveCanonicalUrl, resolveKind } from './download.mjs';
+import { withRetry } from './retry.mjs';
 
 const ITEM_ID_RE = /^[a-zA-Z0-9_-]{20,}$/;
 
@@ -159,6 +160,7 @@ export async function* walkFolder(
     list = listFolder,
     resolve = resolveKind,
     canonical = resolveCanonicalUrl,
+    resourceKey = null,
   },
 ) {
   let items;
@@ -174,7 +176,12 @@ export async function* walkFolder(
   for (const item of items) {
     let kind;
     try {
-      kind = await resolve(context, item.id);
+      // The network drops from time to time: the kind of the file is worth
+      // another try, otherwise the file is lost for the whole run.
+      kind = await withRetry(() => resolve(context, item.id), {
+        attempts: 3,
+        delayMs: 1000,
+      });
     } catch (error) {
       yield { type: 'error', path: [...path, item.name], id: item.id, error };
       continue;
@@ -199,6 +206,9 @@ export async function* walkFolder(
         folderUrl = null;
       }
 
+      // The children of a shared drive are only reachable with its key.
+      const childKey = resourceKeyFrom(folderUrl) || resourceKey;
+
       yield* walkFolder(context, page, {
         folderId: folderUrl || item.id,
         recursive,
@@ -207,10 +217,11 @@ export async function* walkFolder(
         list,
         resolve,
         canonical,
+        resourceKey: childKey,
       });
       continue;
     }
 
-    yield { type: 'file', id: item.id, kind, name: item.name, path };
+    yield { type: 'file', id: item.id, kind, name: item.name, path, resourceKey };
   }
 }

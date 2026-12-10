@@ -57,3 +57,55 @@ test('a folder that fails is yielded as an error', async () => {
   assert.equal(events[0].type, 'error');
   assert.match(events[0].error.message, /ERR_CONNECTION_CLOSED/);
 });
+
+test('the key of a shared drive reaches its files', async () => {
+  const tree = {
+    root: [{ id: ID('A'), name: 'sub folder' }],
+    sub: [{ id: ID('B'), name: 'file.pdf' }],
+  };
+
+  // The walk lists the sub folder with its canonical url.
+  const list = async (context, page, { folderId }) =>
+    String(folderId).includes('XYZ') ? tree.sub : tree[folderId] || [];
+
+  // The canonical url of the sub folder carries the key of the shared drive.
+  const canonical = async (context, id) =>
+    id === ID('A')
+      ? 'https://drive.google.com/drive/folders/XYZ?resourcekey=KEY123'
+      : null;
+
+  const events = [];
+  for await (const event of walkFolder(
+    {},
+    {},
+    {
+      folderId: 'root',
+      list,
+      resolve: async (context, id) => (id === ID('A') ? 'folder' : 'file'),
+      canonical,
+    },
+  )) {
+    events.push(event);
+  }
+
+  const file = events.find((event) => event.type === 'file');
+  assert.ok(file, 'the file was yielded');
+  assert.equal(file.resourceKey, 'KEY123');
+});
+
+test('a file of a drive without a key has no key', async () => {
+  const tree = { root: [{ id: ID('B'), name: 'file.pdf' }] };
+  const list = async () => tree.root;
+
+  const events = [];
+  for await (const event of walkFolder(
+    {},
+    {},
+    { folderId: 'root', list, resolve: async () => 'file' },
+  )) {
+    events.push(event);
+  }
+
+  const file = events.find((event) => event.type === 'file');
+  assert.equal(file.resourceKey, null);
+});

@@ -128,6 +128,27 @@ test('an html answer without a form is an error', async () => {
   }
 });
 
+test('a range behind the end of the file keeps the file that is on the disk', async () => {
+  // The file on the disk belongs to another file of the same name: the
+  // answer of the server is 416 and the file must not be touched.
+  const { server, base } = await startServer((req, res) => {
+    res.writeHead(416, { 'content-type': 'text/html; charset=utf-8' });
+    res.end('<html>Requested Range Not Satisfiable</html>');
+  });
+
+  const dir = await mkdtemp(join(tmpdir(), 'gds-bin-'));
+  const destination = join(dir, 'shared.bin');
+  await writeFile(destination, PAYLOAD);
+
+  try {
+    const result = await streamToFile(context, { url: `${base}/uc?id=ID`, destination });
+    assert.equal(result.bytes, PAYLOAD.length);
+    assert.deepEqual(await readFile(destination), PAYLOAD);
+  } finally {
+    server.close();
+  }
+});
+
 test('the confirmation form is parsed', () => {
   const form = extractConfirmForm(
     '<form id="download-form" action="/download" method="get">' +

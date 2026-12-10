@@ -106,6 +106,28 @@ test('reports a clear error when the server answers with 401', async () => {
   }
 });
 
+test('two documents of the same name get their own path', async () => {
+  const outDir = await mkdtemp(join(tmpdir(), 'gds-out-'));
+
+  const first = await saveDownload(
+    { fileName: 'Report.docx', body: Buffer.from('a'), size: 1 },
+    outDir,
+    ['Folder'],
+  );
+  const second = await saveDownload(
+    { fileName: 'Report.docx', body: Buffer.from('b'), size: 1 },
+    outDir,
+    ['Folder'],
+  );
+
+  assert.notEqual(first.relative, second.relative);
+
+  // The path of the state has to point at the file that was really written.
+  for (const saved of [first, second]) {
+    assert.equal((await readFile(join(outDir, saved.relative))).toString(), saved === first ? 'a' : 'b');
+  }
+});
+
 test('follows the confirmation form of large binary files', async () => {
   const { server, base } = await startServer((req, res) => {
     if (req.url.startsWith('/uc')) {

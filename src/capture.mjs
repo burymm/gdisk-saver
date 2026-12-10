@@ -49,6 +49,31 @@ const FIND_SCROLLER_SCRIPT = () => {
   return best;
 };
 
+/**
+ * The area that the document covers, used when nothing scrolls.
+ *
+ * A sheet that fits on the screen has no scrollable container, but its grid
+ * is drawn on a canvas: the area of the canvases is the document.
+ */
+const FIND_AREA_SCRIPT = () => {
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+
+  for (const canvas of document.querySelectorAll('canvas')) {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) continue;
+    left = Math.min(left, rect.left);
+    top = Math.min(top, rect.top);
+    right = Math.max(right, rect.right);
+    bottom = Math.max(bottom, rect.bottom);
+  }
+
+  if (!Number.isFinite(left)) return null;
+  return { x: left, y: top, width: right - left, height: bottom - top };
+};
+
 export function editorUrl(kind, id) {
   switch (kind) {
     case 'sheet':
@@ -88,7 +113,40 @@ export async function captureDocument(context, page, { id, kind = 'doc', viewpor
 
   const scrollerHandle = await page.evaluateHandle(FIND_SCROLLER_SCRIPT);
   const scroller = scrollerHandle.asElement();
-  if (!scroller) throw new Error('Could not find the document scroller.');
+
+  // Nothing scrolls: the document fits on the screen, it is captured as one
+  // page. That is the case of a short sheet.
+  if (!scroller) {
+    const area = await page.evaluate(FIND_AREA_SCRIPT);
+    if (!area) throw new Error('Could not find the document scroller.');
+
+    const clip = {
+      x: Math.max(0, Math.round(area.x)),
+      y: Math.max(0, Math.round(area.y)),
+      width: Math.round(area.width),
+      height: Math.round(area.height),
+    };
+
+    const { data } = await cdp.send('Page.captureScreenshot', {
+      format: 'png',
+      fromSurface: true,
+      captureBeyondViewport: false,
+      clip: { ...clip, scale: 1 },
+    });
+
+    const title = await page.title().catch(() => '');
+
+    return {
+      images: [data],
+      offsets: [0],
+      width: clip.width,
+      height: clip.height,
+      docHeight: clip.height,
+      captureHeight: clip.height,
+      pageHeight: clip.height,
+      title,
+    };
+  }
 
   const metrics = await scroller.evaluate((element) => ({
     scrollHeight: element.scrollHeight,

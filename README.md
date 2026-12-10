@@ -156,7 +156,7 @@ lands in the list of "could not be read" and the download continues.
 | `--no-log` | do not write a log file |
 | `--state <file>` | the state file, by default `state.json` |
 | `--no-resume` | ignore the state and download everything again |
-| `--intercept` | save files that cannot be downloaded but can be opened in the preview |
+| `--intercept` | save files that cannot be downloaded but can be opened in the preview (a file whose download was refused is saved from the preview anyway) |
 | `--archive` | build the archive `gdisk-<date>-<time>.zip` (only when everything worked) |
 | `--cleanup` | delete the downloaded files after the archive was written |
 
@@ -204,10 +204,20 @@ Files that were skipped (2, already on the disk):
 | Type | How it is fetched | When the download is forbidden |
 |------|-------------------|-------------------------------|
 | Google Doc / Sheet / Slides | export (docx / xlsx / pptx) | capture of the pages → PDF ✔ |
-| Video, archives, `.rb`, uploaded files | streamed to the disk (`uc?export=download`), resumable with a range request | `--intercept`: the file is opened in the preview and the answer of the browser is written to the disk ✔ |
+| Video, archives, `.rb`, uploaded files | streamed to the disk (`uc?export=download`), resumable with a range request | the file is opened in the preview and the answer of the browser is written to the disk ✔ |
 
 The streaming download does not hold the file in memory, so the size of a file is
 not limited by the memory of the process.
+
+Two files of a folder can carry the same name (the grid shows the name with
+the type of the file and without the extension), so the path of every file is
+reserved in the state before the download. Two files of one name therefore
+never land on each other, and the resume always continues the right file.
+
+The files of a shared drive (`Общая папка`) are only reachable with the key
+that the link of the drive carries. The tool keeps that key while it walks the
+drive and sends it with every download, otherwise Drive answers with a web
+page instead of the file.
 
 ## Documents that cannot be exported
 

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PassThrough } from 'node:stream';
 import { parseCookies } from '../src/cookies.mjs';
-import { KIND, NATIVE_FORMAT, exportUrl, parseLink } from '../src/links.mjs';
+import { KIND, NATIVE_FORMAT, binaryDownloadUrl, exportUrl, parseLink, resourceKeyFrom } from '../src/links.mjs';
 import { createPrompter, fileNameFromDisposition, safeFileName, uniquePath } from '../src/util.mjs';
 
 test('parseLink understands every supported link shape', () => {
@@ -53,6 +53,29 @@ test('exportUrl builds the right endpoint', () => {
     exportUrl(KIND.SLIDES, 'ID', 'pptx'),
     'https://docs.google.com/presentation/d/ID/export?format=pptx',
   );
+});
+
+test('the key of a shared drive is carried into the download url', () => {
+  assert.equal(
+    binaryDownloadUrl('ID'),
+    'https://drive.google.com/uc?export=download&id=ID',
+  );
+  assert.equal(
+    binaryDownloadUrl('ID', 'KEY'),
+    'https://drive.google.com/uc?export=download&id=ID&resourcekey=KEY',
+  );
+});
+
+test('the key is read out of a url', () => {
+  assert.equal(
+    resourceKeyFrom('https://drive.google.com/drive/folders/XYZ?resourcekey=KEY123'),
+    'KEY123',
+  );
+  assert.equal(
+    resourceKeyFrom('https://drive.google.com/drive/folders/XYZ?usp=drive_link'),
+    null,
+  );
+  assert.equal(resourceKeyFrom(null), null);
 });
 
 test('fileNameFromDisposition handles plain and RFC 5987 headers', () => {

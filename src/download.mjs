@@ -4,23 +4,13 @@
  */
 
 import { KIND, NATIVE_FORMAT, SUPPORTED_FORMATS, binaryDownloadUrl, exportUrl, idFromUrl, kindLabel, openUrl } from './links.mjs';
+import { extractConfirmForm, htmlAnswerError } from './html.mjs';
+import { withRetry } from './retry.mjs';
 import { fileNameFromDisposition } from './util.mjs';
 
 const HTML_TYPES = ['text/html', 'application/xhtml+xml'];
 
-/** Extracts the target of the "virus scan warning" download form, if present. */
-function extractConfirmForm(html) {
-  const form = /<form[^>]*id="download-form"[^>]*action="([^"]+)"[^>]*>([\s\S]*?)<\/form>/i.exec(html);
-  if (!form) return null;
-  const action = form[1].replace(/&amp;/g, '&');
-  const params = new URLSearchParams();
-  for (const [, name, value] of form[2].matchAll(
-    /<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"/gi,
-  )) {
-    params.set(name, value);
-  }
-  return { url: action, params };
-}
+export { extractConfirmForm };
 
 function guessExtension(kind, contentType) {
   const map = {
@@ -41,12 +31,21 @@ function guessExtension(kind, contentType) {
   return map[plain] || null;
 }
 
-/** Resolves the canonical URL of an id ("open" redirects to the owning app). */
+/**
+ * Resolves the canonical URL of an id ("open" redirects to the owning app).
+ *
+ * The network of a laptop drops from time to time, so a request that failed
+ * because of that is tried again.
+ */
 export async function resolveCanonicalUrl(context, id) {
-  const response = await context.request.get(openUrl(id), {
-    maxRedirects: 0,
-    failOnStatusCode: false,
-  });
+  const response = await withRetry(
+    () =>
+      context.request.get(openUrl(id), {
+        maxRedirects: 0,
+        failOnStatusCode: false,
+      }),
+    { attempts: 3, delayMs: 1000 },
+  );
   return response.headers()['location'] || null;
 }
 
@@ -96,12 +95,14 @@ export async function resolveKind(context, id) {
  * Downloads a document and returns its bytes plus a suggested file name.
  *
  * @param {import('playwright-core').BrowserContext} context
- * @param {{kind: string, id: string, format?: string|null}} target
+ * @param {{kind: string, id: string, format?: string|null, resourceKey?: string|null}} target
  */
-export async function fetchDocument(context, { kind, id, format = null }) {
+export async function fetchDocument(context, { kind, id, format = null, resourceKey = null }) {
   const isBinary = kind === KIND.FILE;
   const targetFormat = isBinary ? null : format || NATIVE_FORMAT[kind];
-  const url = isBinary ? binaryDownloadUrl(id) : exportUrl(kind, id, targetFormat);
+  const url = isBinary
+    ? binaryDownloadUrl(id, resourceKey)
+    : exportUrl(kind, id, targetFormat);
 
   if (!url) {
     throw new Error(`Unsupported kind: ${kindLabel(kind)}`);
@@ -145,7 +146,7 @@ export async function downloadUrl(
     const html = body.toString('utf8');
     const form = extractConfirmForm(html);
     if (!form) {
-      throw new Error('Received an HTML page instead of the file - the file is not accessible.');
+      throw htmlAnswerError(html);
     }
     const confirmed = await context.request.get(
       `${new URL(form.url, url).toString()}?${form.params.toString()}`,

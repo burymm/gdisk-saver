@@ -11,25 +11,20 @@ import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { extractConfirmForm, htmlAnswerError } from './html.mjs';
+import { withRetry } from './retry.mjs';
 
 const REDIRECTS = [301, 302, 303, 307, 308];
 
-/** Extracts the target of the "virus scan warning" download form. */
-export function extractConfirmForm(html) {
-  const form = /<form[^>]*id="download-form"[^>]*action="([^"]+)"[^>]*>([\s\S]*?)<\/form>/i.exec(html);
-  if (!form) return null;
-  const action = form[1].replace(/&amp;/g, '&');
-  const params = new URLSearchParams();
-  for (const [, name, value] of form[2].matchAll(/<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"/gi)) {
-    params.set(name, value);
-  }
-  return { url: action, params };
-}
+export { extractConfirmForm };
 
 /**
  * A fetch that carries the cookies of the browser context and follows the
  * redirects by hand, so that the cookies are always taken for the host that
  * is actually addressed.
+ *
+ * The network of a laptop drops from time to time: a request that failed
+ * because of that is tried again.
  */
 export async function fetchWithCookies(context, url, { headers = {}, maxRedirects = 10 } = {}) {
   let current = url;
@@ -38,10 +33,14 @@ export async function fetchWithCookies(context, url, { headers = {}, maxRedirect
     const cookies = await context.cookies([current]);
     const cookieHeader = cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ');
 
-    const response = await fetch(current, {
-      headers: cookieHeader ? { ...headers, Cookie: cookieHeader } : { ...headers },
-      redirect: 'manual',
-    });
+    const response = await withRetry(
+      () =>
+        fetch(current, {
+          headers: cookieHeader ? { ...headers, Cookie: cookieHeader } : { ...headers },
+          redirect: 'manual',
+        }),
+      { attempts: 3, delayMs: 1000 },
+    );
 
     if (!REDIRECTS.includes(response.status)) return response;
 
@@ -76,13 +75,20 @@ export async function streamToFile(context, { url, destination, resume = true, o
   const headers = existing > 0 ? { Range: `bytes=${existing}-` } : {};
   let response = await fetchWithCookies(context, url, { headers });
 
+  // A range that starts behind the end of the file means the file on the disk
+  // is already complete.
+  if (response.status === 416) {
+    const info = await stat(destination);
+    return { bytes: info.size, complete: true };
+  }
+
   // The virus scan warning is an html page with a confirmation form.
   const type = response.headers.get('content-type') || '';
   if (type.includes('text/html')) {
     const html = await response.text();
     const form = extractConfirmForm(html);
     if (!form) {
-      throw new Error('The download is not allowed (html answer instead of the file).');
+      throw htmlAnswerError(html);
     }
     const target = `${new URL(form.url, url).toString()}?${form.params.toString()}`;
     response = await fetchWithCookies(context, target);
@@ -113,11 +119,6 @@ export async function streamToFile(context, { url, destination, resume = true, o
   await pipeline(body, createWriteStream(destination, { flags: append ? 'a' : 'w' }));
 
   return { bytes: written, complete: true, total };
-}
-
-/** The download endpoint of Drive for binary files. */
-export function binaryUrl(id) {
-  return `https://drive.google.com/uc?export=download&id=${id}`;
 }
 
 /**

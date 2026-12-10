@@ -52,3 +52,48 @@ export function remember(state, id, { path, size, name }) {
     at: new Date().toISOString(),
   };
 }
+
+/**
+ * Reserves the path of a document that is about to be downloaded.
+ *
+ * The name that the Drive grid shows is not unique: it carries the type of
+ * the file and it has no extension, so two files of a folder can carry the
+ * same name. Without a reservation the second file would land on the first
+ * one and the resume would continue the wrong file. The reservation is kept
+ * in the state, so the next run finds the same path again.
+ *
+ * @param {object} state
+ * @param {Map<string, string>} claims the paths that are already taken
+ * @param {string} id
+ * @param {string[]} folder the path of the folder inside the output
+ * @param {string} name the name that the grid shows
+ * @returns {string} the path relative to the output directory
+ */
+export function claimPath(state, claims, id, folder, name) {
+  const known = state.files[id]?.path;
+  if (known) {
+    claims.set(id, known);
+    return known;
+  }
+
+  const taken = new Set([
+    ...Object.values(state.files).map((entry) => entry.path),
+    ...claims.values(),
+  ]);
+
+  let relative = join(...folder, name);
+  let counter = 2;
+  while (taken.has(relative)) {
+    relative = join(...folder, `${name} (${counter})`);
+    counter += 1;
+  }
+
+  claims.set(id, relative);
+  state.files[id] = {
+    path: relative,
+    size: null,
+    name: name || null,
+    at: new Date().toISOString(),
+  };
+  return relative;
+}

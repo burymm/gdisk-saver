@@ -74,8 +74,21 @@ export function openUrl(id) {
 }
 
 /** URL of the direct binary download endpoint for Drive files. */
-export function binaryDownloadUrl(id) {
-  return `https://drive.google.com/uc?export=download&id=${id}`;
+export function binaryDownloadUrl(id, resourceKey = null) {
+  const key = resourceKey ? `&resourcekey=${encodeURIComponent(resourceKey)}` : '';
+  return `https://drive.google.com/uc?export=download&id=${id}${key}`;
+}
+
+/**
+ * The key of a shared drive in a url.
+ *
+ * The files of a shared drive are only reachable with the key that the link
+ * of the drive carries. Without it Drive answers with an html page instead of
+ * the file.
+ */
+export function resourceKeyFrom(url) {
+  const match = /[?&]resourcekey=([^&#]+)/i.exec(String(url || ''));
+  return match ? decodeURIComponent(match[1]) : null;
 }
 
 /** Human readable label for a kind. */
